@@ -216,6 +216,42 @@ def get_table_usage(name: str) -> dict:
 
 
 @mcp.tool()
+def get_source(name: str) -> list[dict]:
+    """Return the SOURCE CODE of a routine (procedure/function) by name — use
+    this to read or explain what a routine does, instead of opening files.
+
+    Returns one entry per match (overloads yield several), each with the routine's
+    signature, its file and line range, and the exact source text of its body.
+
+    Reflects the live source at call time; call again for current results — do
+    not reuse an earlier answer, the codebase may have changed.
+    """
+    idx = _get_index()
+    matches = [r for r in idx.find(name) if not r.is_declaration] or idx.find(name)
+    out = []
+    for r in matches:
+        path = idx.path_of(r)
+        source = ""
+        if path:
+            try:
+                with open(path, encoding="utf-8", errors="ignore") as fh:
+                    lines = fh.readlines()
+                source = "".join(lines[r.start_line - 1 : r.end_line])
+            except OSError:
+                source = ""
+        out.append({
+            "qualified_name": r.qualified_name,
+            "signature": r.signature,
+            "file": path,
+            "start_line": r.start_line,
+            "end_line": r.end_line,
+            "is_declaration": r.is_declaration,
+            "source": source,
+        })
+    return out
+
+
+@mcp.tool()
 def find_definition(name: str) -> list[dict]:
     """Locate where a routine is defined (file + line), preferring the body
     over spec/forward declarations. Overloads yield one entry each.
