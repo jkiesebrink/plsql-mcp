@@ -13,6 +13,7 @@ from antlr4.error.ErrorListener import ErrorListener
 # Importing the parser package first puts its directory on sys.path so the
 # generated modules' flat imports resolve. Order matters.
 from . import parser as _parser_pkg  # noqa: F401
+from .preprocess import strip_sqlplus
 from PlSqlLexer import PlSqlLexer
 from PlSqlParser import PlSqlParser
 
@@ -52,12 +53,18 @@ class ParseResult:
         return not self.problems
 
 
-def parse_text(source: str) -> ParseResult:
+def parse_text(source: str, preprocess: bool = True) -> ParseResult:
     """Parse a PL/SQL source string, returning the parse tree and any errors.
 
     The Oracle grammar's top-level rule is ``sql_script``. Parsing never raises
     on syntax errors; inspect ``result.problems`` / ``result.ok`` instead.
+
+    When ``preprocess`` is true (default), the SQL*Plus command layer is
+    stripped first (see :mod:`plsql_mcp.preprocess`); line numbers are preserved.
     """
+    if preprocess:
+        source = strip_sqlplus(source)
+
     listener = _CollectingErrorListener()
 
     input_stream = InputStream(source)
@@ -79,7 +86,7 @@ def parse_text(source: str) -> ParseResult:
     )
 
 
-def parse_file(path: str) -> ParseResult:
+def parse_file(path: str, preprocess: bool = True) -> ParseResult:
     """Parse a PL/SQL file from disk (read as UTF-8, ignoring bad bytes)."""
     with open(path, "r", encoding="utf-8", errors="ignore") as fh:
-        return parse_text(fh.read())
+        return parse_text(fh.read(), preprocess=preprocess)

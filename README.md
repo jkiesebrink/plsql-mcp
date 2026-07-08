@@ -25,6 +25,7 @@ scripts/
   generate_parser.sh   regenerate the Python parser from the grammar
 src/plsql_mcp/
   parser/           ANTLR-generated code (regenerated, not hand-edited)
+  preprocess.py     strip the SQL*Plus command layer + inline conditional compilation
   parse.py          ergonomic wrapper: parse_text / parse_file -> ParseResult
   analysis/
     extract.py      parse tree  -> structural Unit (packages, routines, calls, tables)
@@ -34,7 +35,24 @@ samples/            example PL/SQL
 tests/              pytest smoke + extraction tests
 ```
 
-Pipeline: **grammar → generated parser → `parse.py` → `extract.py` → `project.py` → `server.py`**.
+Pipeline: **grammar → `preprocess.py` → generated parser → `parse.py` → `extract.py` → `project.py` → `server.py`**.
+
+### Preprocessing
+
+Real Oracle sources are deployment scripts, not pure PL/SQL. Before parsing,
+`preprocess.py` (on by default) removes the SQL\*Plus command layer that the
+grammar can't parse — `SET`/`PROMPT`/`WHENEVER`/`@@`/`&&substitution`, `EXEC`
+shorthand — and inlines PL/SQL conditional compilation (`$IF/$THEN/$ELSE/$END`)
+so every branch's symbols are captured. It is careful about collisions
+(`UPDATE … SET`, `EXIT WHEN`, `EXECUTE IMMEDIATE` are left intact) and preserves
+line numbers.
+
+### Coverage
+
+Measured against [OraOpenSource/logger](https://github.com/OraOpenSource/logger)
+(`scripts/eval_parse.py`): **25/28 files parse clean, 106 routines extracted**.
+The core package files (`logger.pkb` → 69 routines, `logger.pks`, `logger_test.pkb`
+→ 35) parse well; the remainder are multi-statement install scripts.
 
 ## Setup
 
@@ -79,11 +97,12 @@ Tools exposed: `list_packages`, `list_routines`, `get_signature`,
 
 ## Roadmap
 
-- [ ] Resolve calls precisely (distinguish user routines from built-ins; qualify `pkg.proc`).
+- [x] SQL\*Plus command-layer stripping + conditional-compilation inlining (`preprocess.py`).
 - [ ] Package **spec** parsing (`.pks`) and spec↔body linking.
+- [ ] Resolve calls precisely via a static symbol table (internal vs. built-in vs. external).
+- [ ] A "find definition / find references" tool pair.
 - [ ] Column-level table usage (read vs. write) and cursor/variable symbol tables.
-- [ ] Triggers, types (`.tps`/`.tpb`), and dynamic SQL heuristics.
-- [ ] Incremental re-index and a "find definition / find references" tool pair.
+- [ ] Multi-statement install scripts; triggers, types (`.tps`/`.tpb`), dynamic SQL.
 - [ ] Optional packaging as a reusable **Skill** in addition to the MCP server.
 
 ## Credits
