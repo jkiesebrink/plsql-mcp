@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+src/*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# ANTLR
+tools/*.jar
+build/
+*.interp
+*.tokens
+*.g4.bak
+
+# OS / editor
+.DS_Store
+.idea/
