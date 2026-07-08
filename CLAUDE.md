@@ -25,10 +25,13 @@ callers, table usage), not raw parse trees.
   `antlr4-python3-runtime==4.13.2` (pin must match the jar version).
 
 ## Known limitations (see README Roadmap)
-- Call extraction is **recall-biased heuristic**: built-ins (`SUBSTR`) and
-  collection indexing can appear as "calls". Table refs come from `tableview_name`.
-- Only package **bodies** and standalone procs/funcs are indexed today; specs
-  (`.pks`) are not yet parsed for signatures.
+- Call extraction is recall-biased at the parse layer; `project.classify_calls`
+  then buckets each call as internal / builtin / external using the symbol table
+  (`builtins.py`) — but resolution is by **simple name**, so overloads and two
+  packages sharing a routine name aren't disambiguated yet.
+- Spec declarations and bodies are both kept as separate `Routine`s (with
+  `is_declaration`); they aren't yet merged into a single node.
+- `find_references` uses the call graph only (no variable/type references).
 
 ## Dev
 ```bash

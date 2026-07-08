@@ -37,6 +37,7 @@ class Routine:
     end_line: int = 0
     calls: list[str] = field(default_factory=list)  # routine names referenced
     tables: list[str] = field(default_factory=list)  # tables/views referenced
+    is_declaration: bool = False  # True = spec/forward decl (no body)
 
     @property
     def qualified_name(self) -> str:
@@ -107,13 +108,24 @@ class _IndexBuilder(PlSqlParserListener):
         names = ctx.package_name()
         name = _text(names[0]) if isinstance(names, list) else _text(names)
         self._pkg = name
-        self.unit.packages.append(name)
+        if name not in self.unit.packages:
+            self.unit.packages.append(name)
 
     def exitCreate_package_body(self, ctx):
         self._pkg = None
 
+    def enterCreate_package(self, ctx: PlSqlParser.Create_packageContext):
+        names = ctx.package_name()
+        name = _text(names[0]) if isinstance(names, list) else _text(names)
+        self._pkg = name
+        if name not in self.unit.packages:
+            self.unit.packages.append(name)
+
+    def exitCreate_package(self, ctx):
+        self._pkg = None
+
     # --- routines -------------------------------------------------------
-    def _begin_routine(self, name, kind, ctx, return_type=None):
+    def _begin_routine(self, name, kind, ctx, return_type=None, is_declaration=False):
         r = Routine(
             name=name,
             kind=kind,
@@ -122,6 +134,7 @@ class _IndexBuilder(PlSqlParserListener):
             return_type=return_type,
             start_line=ctx.start.line,
             end_line=ctx.stop.line if ctx.stop else ctx.start.line,
+            is_declaration=is_declaration,
         )
         self.unit.routines.append(r)
         self._routine_stack.append(r)
@@ -158,31 +171,55 @@ class _IndexBuilder(PlSqlParserListener):
     def exitCreate_function_body(self, ctx):
         self._end_routine()
 
+    # spec declarations (package spec, or forward declarations in a body)
+    def enterProcedure_spec(self, ctx: PlSqlParser.Procedure_specContext):
+        self._begin_routine(
+            _text(ctx.identifier()), "procedure", ctx, is_declaration=True
+        )
+
+    def exitProcedure_spec(self, ctx):
+        self._end_routine()
+
+    def enterFunction_spec(self, ctx: PlSqlParser.Function_specContext):
+        self._begin_routine(
+            _text(ctx.identifier()), "function", ctx,
+            return_type=_text(ctx.type_spec()), is_declaration=True,
+        )
+
+    def exitFunction_spec(self, ctx):
+        self._end_routine()
+
     # --- references (heuristic) ----------------------------------------
+    def _record_call(self, callee: str) -> None:
+        if not self._routine_stack or not callee:
+            return
+        top = self._routine_stack[-1]
+        if callee not in top.calls:
+            top.calls.append(callee)
+
     def enterGeneral_element_part(self, ctx: PlSqlParser.General_element_partContext):
         """A parenthesised id_expression is treated as a routine call.
 
-        Recall-biased: also matches built-ins and collection indexing.
+        Recall-biased: also matches built-ins and collection indexing (these are
+        separated out later by :mod:`plsql_mcp.analysis.project` using the symbol
+        table). Captures the qualified name (``pkg.proc``) when the reference is
+        dotted, so calls can be resolved against packages.
         """
-        if not self._routine_stack:
+        if not self._routine_stack or not ctx.function_argument():
             return
-        if ctx.function_argument():  # has an argument list -> looks like a call
-            callee = _text(ctx.id_expression())
-            top = self._routine_stack[-1]
-            if callee and callee not in top.calls:
-                top.calls.append(callee)
+        name = _text(ctx.id_expression())
+        parent = ctx.parentCtx
+        if isinstance(parent, PlSqlParser.General_elementContext):
+            left = parent.general_element()
+            if left is not None:
+                name = f"{_text(left)}.{name}"
+        self._record_call(name)
 
     def enterCall_statement(self, ctx: PlSqlParser.Call_statementContext):
         """A procedure call in statement position (e.g. ``log_change(...)``)."""
-        if not self._routine_stack:
-            return
         routine_names = ctx.routine_name()
-        if not routine_names:
-            return
-        callee = _text(routine_names[0].identifier())
-        top = self._routine_stack[-1]
-        if callee and callee not in top.calls:
-            top.calls.append(callee)
+        if routine_names:
+            self._record_call(_text(routine_names[0]))
 
     def enterTableview_name(self, ctx: PlSqlParser.Tableview_nameContext):
         if not self._routine_stack:

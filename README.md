@@ -93,14 +93,16 @@ with your coding agent. Example Claude Code MCP config:
 ```
 
 Tools exposed: `list_packages`, `list_routines`, `get_signature`,
-`find_callers`, `get_calls`, `reindex`.
+`find_definition`, `find_references`, `get_calls` (with internal/builtin/external
+classification), `find_callers`, `reindex`.
 
 ## Roadmap
 
 - [x] SQL\*Plus command-layer stripping + conditional-compilation inlining (`preprocess.py`).
-- [ ] Package **spec** parsing (`.pks`) and spec↔body linking.
-- [ ] Resolve calls precisely via a static symbol table (internal vs. built-in vs. external).
-- [ ] A "find definition / find references" tool pair.
+- [x] Package **spec** parsing (`.pks`); spec + body merged in the symbol table.
+- [x] Static call resolution: classify calls as internal / built-in / external.
+- [x] `find_definition` / `find_references` tools.
+- [ ] Overload-aware resolution and explicit spec↔body linking (one node per routine).
 - [ ] Column-level table usage (read vs. write) and cursor/variable symbol tables.
 - [ ] Multi-statement install scripts; triggers, types (`.tps`/`.tpb`), dynamic SQL.
 - [ ] Optional packaging as a reusable **Skill** in addition to the MCP server.

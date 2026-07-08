@@ -36,6 +36,7 @@ def _routine_summary(r) -> dict:
         "signature": r.signature,
         "start_line": r.start_line,
         "end_line": r.end_line,
+        "is_declaration": r.is_declaration,
     }
 
 
@@ -88,16 +89,42 @@ def find_callers(name: str) -> list[dict]:
 
 @mcp.tool()
 def get_calls(name: str) -> dict:
-    """Get the routines and tables/views referenced by the named routine."""
-    matches = _get_index().find(name)
+    """Get the routines and tables/views referenced by the named routine.
+
+    Calls are classified as ``internal`` (defined in this project), ``builtin``
+    (Oracle-supplied), or ``external`` (unresolved).
+    """
+    idx = _get_index()
+    matches = [r for r in idx.find(name) if not r.is_declaration] or idx.find(name)
     if not matches:
         return {"error": f"routine not found: {name}"}
     r = matches[0]
     return {
         "routine": r.qualified_name,
-        "calls": sorted(set(r.calls)),
+        "calls": idx.classify_calls(r),
         "tables": sorted(set(r.tables)),
     }
+
+
+@mcp.tool()
+def find_definition(name: str) -> list[dict]:
+    """Locate where a routine is defined (file + line), preferring the body
+    over spec/forward declarations."""
+    idx = _get_index()
+    return [
+        {**_routine_summary(d.routine), "file": d.path}
+        for d in idx.find_definition(name)
+    ]
+
+
+@mcp.tool()
+def find_references(name: str) -> list[dict]:
+    """Find every routine that references (calls) the named routine."""
+    idx = _get_index()
+    return [
+        {**_routine_summary(r), "file": idx.path_of(r)}
+        for r in idx.callers_of(name)
+    ]
 
 
 def main() -> None:
