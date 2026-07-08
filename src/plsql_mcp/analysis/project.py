@@ -93,22 +93,44 @@ class ProjectIndex:
         return {"internal": internal, "builtin": builtin, "external": external}
 
 
-def scan(root: str, extensions: tuple[str, ...] = DEFAULT_EXTENSIONS) -> ProjectIndex:
-    """Recursively parse every PL/SQL file under ``root`` into one index."""
-    index = ProjectIndex(root=os.path.abspath(root))
+def iter_source_files(
+    root: str, extensions: tuple[str, ...] = DEFAULT_EXTENSIONS
+) -> list[str]:
+    """All PL/SQL source paths under ``root``, sorted for determinism."""
+    out = []
     for dirpath, _dirs, filenames in os.walk(root):
-        for fn in sorted(filenames):
-            if not fn.lower().endswith(extensions):
-                continue
-            path = os.path.join(dirpath, fn)
-            try:
-                unit = index_file(path)
-            except Exception:  # a single bad file must not sink the whole scan
-                continue
-            fi = FileIndex(path=path, unit=unit)
-            index.files.append(fi)
-            for r in unit.routines:
-                index.routines.append(r)
-                index._path_by_routine[id(r)] = path
-                index._simple_names.add(r.name.lower())
+        for fn in filenames:
+            if fn.lower().endswith(extensions):
+                out.append(os.path.join(dirpath, fn))
+    out.sort()
+    return out
+
+
+def build_project_index(root: str, pairs: list[tuple[str, Unit]]) -> ProjectIndex:
+    """Assemble a :class:`ProjectIndex` from already-parsed (path, unit) pairs.
+
+    This is the cheap cross-file join (symbol table, caller graph derive from
+    it) — kept separate so a cache can supply the per-file ``Unit`` objects
+    without re-parsing. See :mod:`plsql_mcp.cache`.
+    """
+    index = ProjectIndex(root=os.path.abspath(root))
+    for path, unit in pairs:
+        fi = FileIndex(path=path, unit=unit)
+        index.files.append(fi)
+        for r in unit.routines:
+            index.routines.append(r)
+            index._path_by_routine[id(r)] = path
+            index._simple_names.add(r.name.lower())
     return index
+
+
+def scan(root: str, extensions: tuple[str, ...] = DEFAULT_EXTENSIONS) -> ProjectIndex:
+    """Recursively parse every PL/SQL file under ``root`` into one index
+    (no caching — always re-parses everything)."""
+    pairs: list[tuple[str, Unit]] = []
+    for path in iter_source_files(root, extensions):
+        try:
+            pairs.append((path, index_file(path)))
+        except Exception:  # a single bad file must not sink the whole scan
+            continue
+    return build_project_index(root, pairs)

@@ -30,6 +30,7 @@ src/plsql_mcp/
   analysis/
     extract.py      parse tree  -> structural Unit (packages, routines, calls, tables)
     project.py      scan a directory tree -> ProjectIndex (cross-file call graph)
+  cache.py          persistent per-file cache; re-parses only changed files
   server.py         FastMCP server exposing the index as agent tools
 samples/            example PL/SQL
 tests/              pytest smoke + extraction tests
@@ -46,6 +47,20 @@ shorthand — and inlines PL/SQL conditional compilation (`$IF/$THEN/$ELSE/$END`
 so every branch's symbols are captured. It is careful about collisions
 (`UPDATE … SET`, `EXIT WHEN`, `EXECUTE IMMEDIATE` are left intact) and preserves
 line numbers.
+
+### Caching
+
+Parsing is the expensive step, so the server keeps a **persistent, self-healing
+per-file cache** (`cache.py`), stored under `~/.cache/plsql-mcp/<hash-of-root>`
+(never in your source tree). Each query reconciles the cache with the files on
+disk via a cheap `stat()` sweep and **re-parses only the files that changed** —
+so edits by you or another agent are picked up automatically, with no manual
+`reindex`. New files are added, deleted files dropped. A file whose `mtime`
+changed but content did not (e.g. after `git checkout`) is detected by content
+hash and *not* re-parsed. Result: a one-time cold scan, then sub-second updates.
+
+Bump `CACHE_VERSION` in `cache.py` after changing extraction logic so old
+cached units are discarded.
 
 ### Coverage
 
@@ -102,6 +117,7 @@ classification), `find_callers`, `reindex`.
 - [x] Package **spec** parsing (`.pks`); spec + body merged in the symbol table.
 - [x] Static call resolution: classify calls as internal / built-in / external.
 - [x] `find_definition` / `find_references` tools.
+- [x] Persistent, self-healing per-file index cache (auto-picks up edits).
 - [ ] Overload-aware resolution and explicit spec↔body linking (one node per routine).
 - [ ] Column-level table usage (read vs. write) and cursor/variable symbol tables.
 - [ ] Multi-statement install scripts; triggers, types (`.tps`/`.tpb`), dynamic SQL.

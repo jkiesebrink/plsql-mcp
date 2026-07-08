@@ -9,7 +9,13 @@ callers, table usage), not raw parse trees.
 
 ## Layout & flow
 `grammar/*.g4` → `scripts/generate_parser.sh` → `src/plsql_mcp/parser/` (generated)
-→ `parse.py` → `analysis/extract.py` → `analysis/project.py` → `server.py`.
+→ `preprocess.py` → `parse.py` → `analysis/extract.py` → `analysis/project.py`
+→ `cache.py` → `server.py`.
+
+`cache.py` holds a persistent per-file cache (keyed by mtime_ns+size, hash
+fallback). The server calls `IndexCache.refresh()` on every tool call, so edits
+are picked up automatically. **Bump `CACHE_VERSION` in cache.py whenever
+extract/preprocess output changes** — otherwise old cached units are served.
 
 ## Ground rules
 - **Never hand-edit `src/plsql_mcp/parser/`** — it is regenerated. Change the

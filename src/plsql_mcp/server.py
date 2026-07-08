@@ -12,19 +12,23 @@ import os
 
 from mcp.server.fastmcp import FastMCP
 
-from .analysis.project import ProjectIndex, scan
+from .analysis.project import ProjectIndex
+from .cache import IndexCache
 
 mcp = FastMCP("plsql-mcp")
 
 _ROOT = os.environ.get("PLSQL_ROOT", os.getcwd())
-_index: ProjectIndex | None = None
+_cache = IndexCache(_ROOT)
 
 
 def _get_index() -> ProjectIndex:
-    global _index
-    if _index is None:
-        _index = scan(_ROOT)
-    return _index
+    """Return an index consistent with the files on disk right now.
+
+    Each call reconciles the persistent cache with the tree (a cheap stat sweep),
+    re-parsing only files that changed — so edits by the user or another agent
+    are picked up automatically without a manual reindex.
+    """
+    return _cache.refresh()
 
 
 def _routine_summary(r) -> dict:
@@ -41,11 +45,15 @@ def _routine_summary(r) -> dict:
 
 
 @mcp.tool()
-def reindex() -> str:
-    """Re-scan the PL/SQL source root. Call after files change on disk."""
-    global _index
-    _index = scan(_ROOT)
-    return f"Indexed {len(_index.files)} files, {len(_index.routines)} routines under {_ROOT}"
+def reindex(force: bool = False) -> str:
+    """Refresh the index. Normally unnecessary — the index auto-updates on each
+    query — but call with force=True to discard the cache and re-parse from
+    scratch (e.g. after upgrading the tool)."""
+    idx = _cache.rebuild() if force else _cache.refresh()
+    return (
+        f"Indexed {len(idx.files)} files, {len(idx.routines)} routines under "
+        f"{_ROOT} (reparsed={_cache.last_reparsed}, reused={_cache.last_reused})"
+    )
 
 
 @mcp.tool()
