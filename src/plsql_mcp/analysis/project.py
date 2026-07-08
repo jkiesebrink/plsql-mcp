@@ -19,8 +19,8 @@ DEFAULT_EXTENSIONS = (".sql", ".pks", ".pkb", ".prc", ".fnc", ".trg", ".bdy", ".
 
 
 def _simple(name: str) -> str:
-    """Last dotted segment, lowercased (``pkg.proc`` -> ``proc``)."""
-    return name.lower().rsplit(".", 1)[-1]
+    """Last dotted segment, lowercased and unquoted (``pkg.proc`` -> ``proc``)."""
+    return name.lower().rsplit(".", 1)[-1].strip().strip('"')
 
 
 @dataclass

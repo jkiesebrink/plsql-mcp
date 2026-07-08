@@ -73,6 +73,25 @@ def _text(ctx) -> str:
     return ctx.getText() if ctx is not None else ""
 
 
+def _unquote(ident: str) -> str:
+    """Strip the double-quotes from an Oracle delimited identifier so quoted and
+    bare names compare equal (``"ADK_TAPI_GEN"`` -> ``ADK_TAPI_GEN``)."""
+    ident = ident.strip()
+    if len(ident) >= 2 and ident[0] == '"' and ident[-1] == '"':
+        ident = ident[1:-1]
+    return ident
+
+
+def _name(ctx) -> str:
+    """Text of a name context, with any delimited-identifier quotes removed."""
+    return _unquote(_text(ctx))
+
+
+def _norm_call(name: str) -> str:
+    """Normalise a (possibly dotted/quoted) call target segment by segment."""
+    return ".".join(_unquote(seg) for seg in name.split("."))
+
+
 def _params_from(ctx) -> list[Parameter]:
     out: list[Parameter] = []
     for p in ctx.parameter():
@@ -106,7 +125,7 @@ class _IndexBuilder(PlSqlParserListener):
     # --- packages -------------------------------------------------------
     def enterCreate_package_body(self, ctx: PlSqlParser.Create_package_bodyContext):
         names = ctx.package_name()
-        name = _text(names[0]) if isinstance(names, list) else _text(names)
+        name = _name(names[0]) if isinstance(names, list) else _name(names)
         self._pkg = name
         if name not in self.unit.packages:
             self.unit.packages.append(name)
@@ -116,7 +135,7 @@ class _IndexBuilder(PlSqlParserListener):
 
     def enterCreate_package(self, ctx: PlSqlParser.Create_packageContext):
         names = ctx.package_name()
-        name = _text(names[0]) if isinstance(names, list) else _text(names)
+        name = _name(names[0]) if isinstance(names, list) else _name(names)
         self._pkg = name
         if name not in self.unit.packages:
             self.unit.packages.append(name)
@@ -127,7 +146,7 @@ class _IndexBuilder(PlSqlParserListener):
     # --- routines -------------------------------------------------------
     def _begin_routine(self, name, kind, ctx, return_type=None, is_declaration=False):
         r = Routine(
-            name=name,
+            name=_norm_call(name),
             kind=kind,
             container=self._pkg,
             params=_params_from(ctx),
@@ -193,6 +212,7 @@ class _IndexBuilder(PlSqlParserListener):
     def _record_call(self, callee: str) -> None:
         if not self._routine_stack or not callee:
             return
+        callee = _norm_call(callee)
         top = self._routine_stack[-1]
         if callee not in top.calls:
             top.calls.append(callee)
