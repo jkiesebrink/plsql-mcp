@@ -48,6 +48,30 @@ def test_spec_only_routine_is_kept_as_orphan():
     assert all(r.is_declaration for r in logical)  # only the declaration exists
 
 
+def test_phantom_spec_decl_hidden_when_body_exists():
+    # Spec declares f1 and f2; body defines only f1 (f2 was removed from the body).
+    # f2 must NOT be listed: the package has a body, so a leftover spec decl is a
+    # phantom, not a real routine.
+    spec = ("CREATE OR REPLACE PACKAGE adk AS\n"
+            "  FUNCTION f1 RETURN NUMBER;\n  FUNCTION f2 RETURN NUMBER;\nEND;\n/\n")
+    body = ("CREATE OR REPLACE PACKAGE BODY adk AS\n"
+            "  FUNCTION f1 RETURN NUMBER IS BEGIN RETURN 1; END;\nEND;\n/\n")
+    idx = _proj(spec, body)
+    names = {r.name.lower() for r in idx.logical_routines()}
+    assert names == {"f1"}
+
+
+def test_private_body_only_routine_is_listed():
+    # A routine in the body but not the spec is a private routine — must be listed.
+    spec = "CREATE OR REPLACE PACKAGE adk AS FUNCTION pub RETURN NUMBER; END;\n/\n"
+    body = ("CREATE OR REPLACE PACKAGE BODY adk AS\n"
+            "  FUNCTION priv RETURN NUMBER IS BEGIN RETURN 0; END;\n"
+            "  FUNCTION pub RETURN NUMBER IS BEGIN RETURN 1; END;\nEND;\n/\n")
+    idx = _proj(spec, body)
+    names = {r.name.lower() for r in idx.logical_routines()}
+    assert names == {"priv", "pub"}
+
+
 def test_spec_and_body_collapse_across_case_and_files():
     spec = ("CREATE OR REPLACE PACKAGE CHR_X AS\n"
             "  PROCEDURE go(a IN NUMBER); END;\n/\n")

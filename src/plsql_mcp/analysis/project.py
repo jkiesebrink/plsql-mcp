@@ -77,16 +77,21 @@ class ProjectIndex:
         return sorted(display.values(), key=str.lower)
 
     def logical_routines(self, include_declarations: bool = False) -> list[Routine]:
-        """Each routine once: every body, plus spec declarations that have no
-        matching body (so spec-only packages are not lost). This collapses the
-        spec-vs-body duplication seen in ``routines``."""
+        """Each routine once. Returns every body, plus spec declarations only for
+        packages that have *no body indexed at all* (genuinely spec-only packages).
+
+        A spec declaration in a package whose body IS indexed is not surfaced: if
+        the body no longer defines it, it's a phantom (the routine was removed
+        from the body), so listing it would be misleading. Standalone routines
+        and private (body-only) routines are always shown via their bodies.
+        """
         if include_declarations:
             return self.routines
         bodies = [r for r in self.routines if not r.is_declaration]
-        body_keys = {self._routine_key(r) for r in bodies}
+        containers_with_body = {(r.container or "").lower() for r in bodies}
         orphans = [
             r for r in self.routines
-            if r.is_declaration and self._routine_key(r) not in body_keys
+            if r.is_declaration and (r.container or "").lower() not in containers_with_body
         ]
         return bodies + orphans
 
