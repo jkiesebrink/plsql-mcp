@@ -25,6 +25,7 @@ import json
 import os
 from dataclasses import asdict
 
+from . import native
 from .analysis.extract import (
     Call,
     ColumnRef,
@@ -33,7 +34,7 @@ from .analysis.extract import (
     Routine,
     TableAccess,
     Unit,
-    index_file,
+    build_index,
 )
 from .analysis.project import (
     DEFAULT_EXTENSIONS,
@@ -41,8 +42,10 @@ from .analysis.project import (
     build_project_index,
     iter_source_files,
 )
+from .parse import parse_text
+from .preprocess import strip_sqlplus
 
-CACHE_VERSION = 5  # bump when extract/preprocess output format or semantics change
+CACHE_VERSION = 6  # bump when extract/preprocess output format or semantics change
 
 
 # --- Unit (de)serialization ------------------------------------------------
@@ -91,6 +94,37 @@ def _sha1_file(path: str) -> str:
         for chunk in iter(lambda: fh.read(65536), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def _read_preprocessed(path: str) -> str:
+    try:
+        with open(path, encoding="utf-8", errors="ignore") as fh:
+            return strip_sqlplus(fh.read())
+    except OSError:
+        return ""
+
+
+def _parse_files(paths: list[str]) -> dict[str, Unit]:
+    """Parse+extract a batch of files into ``path -> Unit``.
+
+    Uses the fast native (Java) extractor in a single batched invocation when
+    available; otherwise falls back to the pure-Python extractor per file. Python
+    owns preprocessing either way.
+    """
+    sources = {p: _read_preprocessed(p) for p in paths}
+    if native.available():
+        try:
+            raw = native.extract_sources(sources)
+            return {p: _unit_from_json(raw[p]) for p in raw}
+        except Exception:
+            pass  # fall through to the Python extractor
+    out: dict[str, Unit] = {}
+    for p, src in sources.items():
+        try:
+            out[p] = build_index(parse_text(src, preprocess=False))
+        except Exception:
+            out[p] = Unit()
+    return out
 
 
 def default_cache_dir(root: str) -> str:
@@ -181,6 +215,7 @@ class IndexCache:
             del self._entries[gone]
             changed = True
 
+        to_parse = []  # (path, digest, stat) for files whose content changed
         for path in current:
             try:
                 st = os.stat(path)
@@ -200,18 +235,18 @@ class IndexCache:
                 self.last_reused += 1
                 changed = True
                 continue
+            to_parse.append((path, digest, st))
 
-            try:
-                unit = index_file(path)
-            except Exception:
-                unit = Unit()  # unparseable file contributes nothing, but is cached
-            self._entries[path] = {
-                "mtime_ns": st.st_mtime_ns,
-                "size": st.st_size,
-                "sha1": digest,
-                "unit": unit,
-            }
-            self.last_reparsed += 1
+        if to_parse:
+            units = _parse_files([p for p, _, _ in to_parse])
+            for path, digest, st in to_parse:
+                self._entries[path] = {
+                    "mtime_ns": st.st_mtime_ns,
+                    "size": st.st_size,
+                    "sha1": digest,
+                    "unit": units.get(path) or Unit(),
+                }
+            self.last_reparsed += len(to_parse)
             changed = True
 
         if changed or self._project is None:

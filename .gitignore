@@ -16,6 +16,18 @@ build/
 *.tokens
 *.g4.bak
 
+# Native (Java) extractor — built by native/build.sh; Python falls back if absent
+native/out/
+native/.jar_tmp/
+native/plsql-extractor.jar
+# generated Java parser (regenerated from grammar/*.g4 by build.sh)
+native/src/main/java/plsql/PlSqlLexer.java
+native/src/main/java/plsql/PlSqlParser.java
+native/src/main/java/plsql/PlSqlParserListener.java
+native/src/main/java/plsql/PlSqlParserVisitor.java
+native/src/main/java/plsql/PlSqlParserBaseListener.java
+native/src/main/java/plsql/PlSqlParserBaseVisitor.java
+
 # OS / editor
 .DS_Store
 .idea/

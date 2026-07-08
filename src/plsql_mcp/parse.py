@@ -70,14 +70,18 @@ def parse_text(source: str, preprocess: bool = True) -> ParseResult:
     input_stream = InputStream(source)
     lexer = PlSqlLexer(input_stream)
     lexer.removeErrorListeners()
-    lexer.addErrorListener(listener)
+    lexer.addErrorListener(listener)  # lexer errors collected once (tokens cached)
 
     token_stream = CommonTokenStream(lexer)
     parser = PlSqlParser(token_stream)
+    # NB: SLL prediction mode is *slower* on this grammar (it explores huge
+    # config sets before bailing), so we use the default adaptive LL. The ATN's
+    # DFA cache is shared across parser instances in a process and warms up, so
+    # repeated parses get much faster — see cache.py for how we exploit that.
     parser.removeErrorListeners()
     parser.addErrorListener(listener)
-
     tree = parser.sql_script()
+
     return ParseResult(
         tree=tree,
         parser=parser,

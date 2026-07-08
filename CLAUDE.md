@@ -17,6 +17,15 @@ fallback). The server calls `IndexCache.refresh()` on every tool call, so edits
 are picked up automatically. **Bump `CACHE_VERSION` in cache.py whenever
 extract/preprocess output changes** — otherwise old cached units are served.
 
+## Parsing backend
+Parsing runs in the Java tool under `native/` (`Extractor.java` is a port of
+`analysis/extract.py`) — ~20× faster than the ANTLR Python runtime. `cache.py`
+batches changed files through `native.py`; if the jar is missing it falls back
+to the Python extractor. **The two MUST stay in lock-step**: any change to
+`extract.py`'s output (fields, semantics) requires the same change in
+`Extractor.java` + rebuilding (`native/build.sh`), and `tests/test_native.py`
+asserts byte-identical output. Rebuild the jar after grammar or extractor edits.
+
 ## Ground rules
 - **Never hand-edit `src/plsql_mcp/parser/`** — it is regenerated. Change the
   `.g4` files or the base classes in `grammar/`, then run

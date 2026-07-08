@@ -30,8 +30,12 @@ src/plsql_mcp/
   analysis/
     extract.py      parse tree  -> structural Unit (packages, routines, calls, tables)
     project.py      scan a directory tree -> ProjectIndex (cross-file call graph)
+  native.py         calls the fast Java extractor (falls back to Python if absent)
   cache.py          persistent per-file cache; re-parses only changed files
   server.py         FastMCP server exposing the index as agent tools
+native/             Java parser+extractor (fast backend)
+  src/main/java/plsql/   Extractor.java (port of extract.py), Main.java, Json.java
+  build.sh          regenerates the Java parser and builds plsql-extractor.jar
 samples/            example PL/SQL
 tests/              pytest smoke + extraction tests
 ```
@@ -47,6 +51,20 @@ shorthand — and inlines PL/SQL conditional compilation (`$IF/$THEN/$ELSE/$END`
 so every branch's symbols are captured. It is careful about collisions
 (`UPDATE … SET`, `EXIT WHEN`, `EXECUTE IMMEDIATE` are left intact) and preserves
 line numbers.
+
+### Parsing backend (performance)
+
+The ANTLR **Python** runtime parses this 10k-line grammar slowly (~1–20 s/file
+cold). So parsing + extraction run in a bundled **Java** tool
+(`native/plsql-extractor.jar`, a faithful port of `extract.py`), invoked once per
+batch; Python still owns preprocessing and everything above extraction, and the
+two extractors produce byte-identical output (checked in `tests/test_native.py`).
+
+Measured on `qms-chr` (322 files): **cold scan 280 s → 12 s**; a single-file edit
+re-parse **20 s → 1.4 s** (JVM boot + parse). If Java or the jar is missing,
+`native.py` transparently falls back to the pure-Python extractor (slower but
+identical results). Build the jar with `native/build.sh` (needs Java + the
+vendored ANTLR jar).
 
 ### Caching
 
@@ -143,6 +161,7 @@ arg count, different types) are reported as candidates rather than guessed.
 - [x] Per-table read/write access with columns written (INSERT/UPDATE/MERGE).
 - [x] Read-column attribution via a DDL catalog (CREATE/ALTER TABLE), resolved at
       project-build time so it stays correct as DDL changes.
+- [x] Fast native (Java) parsing backend — ~20× faster than the Python runtime.
 - [ ] DB-backed catalog (query the data dictionary) for schemas whose base DDL
       isn't in the source tree (e.g. Flyway repos with only migrations).
 - [ ] Type-based overload resolution (needs argument-expression typing); spec↔body linking.
