@@ -57,6 +57,39 @@ class ProjectIndex:
         """True if the project defines a routine with this simple name."""
         return _simple(name) in self._simple_names
 
+    @staticmethod
+    def _routine_key(r: Routine) -> tuple:
+        # case-insensitive identity: package + name + arity (matches spec to body)
+        return ((r.container or "").lower(), r.name.lower(), r.max_args)
+
+    def package_names(self) -> list[str]:
+        """Distinct package names, deduped case-insensitively. Prefers the
+        spelling used on a package body over the spec."""
+        body_spellings = {
+            r.container for r in self.routines if r.container and not r.is_declaration
+        }
+        display: dict[str, str] = {}
+        for f in self.files:
+            for p in f.unit.packages:
+                key = p.lower()
+                if key not in display or (p in body_spellings and display[key] not in body_spellings):
+                    display[key] = p
+        return sorted(display.values(), key=str.lower)
+
+    def logical_routines(self, include_declarations: bool = False) -> list[Routine]:
+        """Each routine once: every body, plus spec declarations that have no
+        matching body (so spec-only packages are not lost). This collapses the
+        spec-vs-body duplication seen in ``routines``."""
+        if include_declarations:
+            return self.routines
+        bodies = [r for r in self.routines if not r.is_declaration]
+        body_keys = {self._routine_key(r) for r in bodies}
+        orphans = [
+            r for r in self.routines
+            if r.is_declaration and self._routine_key(r) not in body_keys
+        ]
+        return bodies + orphans
+
     # --- lookups --------------------------------------------------------
     def find(self, name: str) -> list[Routine]:
         """Find routines by simple or qualified name (case-insensitive)."""

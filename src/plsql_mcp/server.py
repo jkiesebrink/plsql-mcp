@@ -71,20 +71,22 @@ def reindex(force: bool = False) -> str:
 
 @mcp.tool()
 def list_packages() -> list[str]:
-    """List all PL/SQL package names found in the project."""
-    idx = _get_index()
-    return sorted({p for f in idx.files for p in f.unit.packages})
+    """List all PL/SQL package names found in the project (deduped
+    case-insensitively, so a spec and body that differ only in case count once)."""
+    return _get_index().package_names()
 
 
 @mcp.tool()
-def list_routines(package: str | None = None) -> list[dict]:
+def list_routines(package: str | None = None, include_declarations: bool = False) -> list[dict]:
     """List procedures/functions, optionally filtered to one package.
 
-    Overloaded routines (same name, different parameters) appear once per
-    overload and are flagged with ``overloaded`` / ``overload_count``.
+    Each routine appears once — the body, or a spec declaration when no body is
+    indexed. Set include_declarations=True to also get spec/forward declarations
+    as separate entries. Overloads (same name, different parameters) appear once
+    per overload and are flagged with ``overloaded`` / ``overload_count``.
     """
     idx = _get_index()
-    routines = idx.routines
+    routines = idx.logical_routines(include_declarations=include_declarations)
     if package:
         pkg = package.lower()
         routines = [r for r in routines if (r.container or "").lower() == pkg]
