@@ -37,6 +37,26 @@ class Call:
 
 
 @dataclass
+class ColumnRef:
+    """A column reference seen in a SELECT: an optional qualifier (alias or table)
+    and the column name. Resolved to a table later, against the DDL catalog."""
+
+    qualifier: str | None
+    column: str
+
+
+@dataclass
+class ReadQuery:
+    """One SELECT scope: the tables in its FROM, their aliases, and the column
+    references within it. Kept catalog-free so it can be cached per file; the
+    columns are attributed to tables at project-build time (see project.py)."""
+
+    tables: list[str] = field(default_factory=list)
+    aliases: dict[str, str] = field(default_factory=dict)  # alias(lower) -> table
+    refs: list[ColumnRef] = field(default_factory=list)
+
+
+@dataclass
 class TableAccess:
     """How a routine touches one table/view.
 
@@ -69,6 +89,7 @@ class Routine:
     is_declaration: bool = False  # True = spec/forward decl (no body)
     call_sites: list[Call] = field(default_factory=list)  # every call, with arity
     table_access: list[TableAccess] = field(default_factory=list)  # read/write per table
+    read_queries: list[ReadQuery] = field(default_factory=list)  # SELECT scopes (for read cols)
 
     @property
     def qualified_name(self) -> str:
@@ -103,6 +124,8 @@ class Unit:
 
     packages: list[str] = field(default_factory=list)
     routines: list[Routine] = field(default_factory=list)
+    # table name (lower) -> its column names, from CREATE TABLE in this file
+    table_columns: dict[str, list[str]] = field(default_factory=dict)
 
     def routine(self, name: str) -> Routine | None:
         name = name.lower()
@@ -342,6 +365,53 @@ class _IndexBuilder(PlSqlParserListener):
                     stack.append(child)
         return found
 
+    @staticmethod
+    def _collect(ctx, want, stop=()):
+        """Collect ``want``-typed nodes under ctx, not descending into ``stop`` types."""
+        found, stack = [], [ctx]
+        while stack:
+            node = stack.pop()
+            for i in range(node.getChildCount()):
+                child = node.getChild(i)
+                if stop and isinstance(child, stop):
+                    continue  # scope boundary (e.g. a nested subquery)
+                if isinstance(child, want):
+                    found.append(child)
+                if child.getChildCount() > 0:
+                    stack.append(child)
+        return found
+
+    # --- DDL catalog (CREATE TABLE / ALTER TABLE ADD) ------------------
+    def _add_table_columns(self, table: str, cols: list) -> None:
+        if not table or not cols:
+            return
+        existing = self.unit.table_columns.setdefault(table.lower(), [])
+        for c in cols:
+            if c and c not in existing:
+                existing.append(c)
+
+    def enterCreate_table(self, ctx: PlSqlParser.Create_tableContext):
+        rt = ctx.relational_table()
+        if rt is None:
+            return
+        cols = [
+            self._col(rp.column_definition().column_name())
+            for rp in rt.relational_property()
+            if rp.column_definition() is not None
+            and rp.column_definition().column_name() is not None
+        ]
+        self._add_table_columns(self._tv_name(ctx.table_name()), cols)
+
+    def enterAlter_table(self, ctx: PlSqlParser.Alter_tableContext):
+        # Capture statically-added columns (ALTER TABLE t ADD (...)). Dynamic DDL
+        # via EXECUTE IMMEDIATE is invisible here — that needs a live DB catalog.
+        cols = []
+        for acc in self._collect(ctx, PlSqlParser.Add_column_clauseContext):
+            for cd in self._collect(acc, PlSqlParser.Column_definitionContext):
+                if cd.column_name() is not None:
+                    cols.append(self._col(cd.column_name()))
+        self._add_table_columns(self._tv_name(ctx.tableview_name()), cols)
+
     def _gtr_table(self, gtr) -> str:
         """Resolve the target table of a general_table_ref (DML target)."""
         if gtr is None:
@@ -353,14 +423,50 @@ class _IndexBuilder(PlSqlParserListener):
         return self._tv_name(tvs[0]) if tvs else ""
 
     def enterQuery_block(self, ctx: PlSqlParser.Query_blockContext):
-        """Tables in a SELECT's FROM clause are reads."""
+        """A SELECT: mark its FROM tables as reads and record a ReadQuery so the
+        columns it references can be attributed to those tables later."""
         if not self._routine_stack:
             return
         fc = ctx.from_clause()
         if fc is None:
             return
-        for tv in self._find_tableview_names(fc):
-            self._touch_table(self._tv_name(tv), "select", write=False)
+
+        # Tables + aliases directly in this FROM (not nested subqueries).
+        rq = ReadQuery()
+        for aux in self._collect(fc, PlSqlParser.Table_ref_auxContext,
+                                 stop=(PlSqlParser.Query_blockContext,)):
+            tvs = self._collect(aux, PlSqlParser.Tableview_nameContext,
+                                stop=(PlSqlParser.Query_blockContext,))
+            if not tvs:
+                continue  # derived table (subquery) — no catalog to attribute to
+            table = self._tv_name(tvs[0])
+            rq.tables.append(table)
+            self._touch_table(table, "select", write=False)
+            alias = aux.table_alias()
+            if alias is not None:
+                rq.aliases[_unquote(_text(alias)).lower()] = table
+            rq.aliases.setdefault(table.lower(), table)
+
+        # Column references in this scope (select list, where, ...), excluding the
+        # FROM subtree and nested subqueries. Call names (with args) are skipped.
+        for part in self._collect(
+            ctx,
+            PlSqlParser.General_element_partContext,
+            stop=(PlSqlParser.Query_blockContext, PlSqlParser.From_clauseContext),
+        ):
+            if part.function_argument():
+                continue
+            column = _unquote(_text(part.id_expression()))
+            qualifier = None
+            parent = part.parentCtx
+            if isinstance(parent, PlSqlParser.General_elementContext):
+                left = parent.general_element()
+                if left is not None:
+                    qualifier = _unquote(_text(left).split(".")[-1])
+            rq.refs.append(ColumnRef(qualifier=qualifier, column=column))
+
+        if rq.tables:
+            self._routine_stack[-1].read_queries.append(rq)
 
     def enterUpdate_statement(self, ctx: PlSqlParser.Update_statementContext):
         cols = []

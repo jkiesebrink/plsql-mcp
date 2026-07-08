@@ -156,35 +156,43 @@ def get_calls(name: str) -> dict:
         "routine": r.qualified_name,
         "calls": idx.classify_calls(r),
         "internal_resolved": resolved,
-        "tables": _table_usage(r),
+        "tables": _table_usage(idx, r),
     }
 
 
-def _table_usage(r) -> list[dict]:
-    """Per-table read/write access for a routine (writes carry columns)."""
+def _table_usage(idx, r) -> list[dict]:
+    """Per-table read/write access for a routine, with columns read and written."""
+    read_cols = idx.read_columns_of(r)
     out = []
     for ta in sorted(r.table_access, key=lambda t: t.table.lower()):
-        out.append({
+        entry = {
             "table": ta.table,
             "access": "read/write" if ta.reads and ta.writes
             else "write" if ta.writes else "read",
             "operations": sorted(set(ta.operations)),
             "columns_written": sorted(set(ta.columns_written)),
-        })
+        }
+        cols_read = read_cols.get(ta.table) or next(
+            (c for t, c in read_cols.items() if t.lower() == ta.table.lower()), []
+        )
+        entry["columns_read"] = cols_read
+        out.append(entry)
     return out
 
 
 @mcp.tool()
 def get_table_usage(name: str) -> dict:
-    """Show which tables/views a routine reads vs. writes, with the columns it
-    writes (from INSERT column lists, UPDATE SET, MERGE). Read access is
-    table-level; read columns are not attributed (see README)."""
+    """Show which tables/views a routine reads vs. writes, with the columns
+    written (INSERT column lists, UPDATE SET, MERGE) and the columns read
+    (attributed to tables via the DDL catalog). Unqualified columns that exist in
+    more than one joined table, or columns of tables with no CREATE TABLE in the
+    project, are omitted rather than guessed."""
     idx = _get_index()
     matches = [r for r in idx.find(name) if not r.is_declaration] or idx.find(name)
     if not matches:
         return {"error": f"routine not found: {name}"}
     r = matches[0]
-    return {"routine": r.qualified_name, "tables": _table_usage(r)}
+    return {"routine": r.qualified_name, "tables": _table_usage(idx, r)}
 
 
 @mcp.tool()

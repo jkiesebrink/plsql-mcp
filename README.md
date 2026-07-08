@@ -114,11 +114,18 @@ classification and per-call overload resolution by argument count),
 `reindex`.
 
 Table usage records, per routine, which tables/views are **read** vs. **written**
-(SELECT vs. INSERT/UPDATE/DELETE/MERGE) and, for writes, the **columns written**
-(from INSERT column lists, UPDATE `SET`, MERGE — all single-table and precise).
-Read access is table-level: attributing an unqualified column in a join to its
-table needs the table schemas and full name resolution, so read columns are not
-guessed.
+(SELECT vs. INSERT/UPDATE/DELETE/MERGE), the **columns written** (from INSERT
+column lists, UPDATE `SET`, MERGE — precise, single-table), and the **columns
+read**. Read columns are attributed to tables using a **DDL catalog** built from
+`CREATE TABLE` / `ALTER TABLE ... ADD` across the tree: a qualified `alias.col`
+resolves via the query's alias map; an unqualified column is attributed only when
+exactly one table in the FROM has that column. Ambiguous or catalog-unknown
+columns are omitted, not guessed. Attribution runs at project-build time, so it
+stays correct as table DDL changes.
+
+If a schema's base DDL lives only in the database (e.g. a Flyway repo with just
+migrations), the source catalog is naturally incomplete — a DB-backed catalog is
+the roadmap fix.
 
 Overloaded routines (same name, different parameters — e.g. `get_avg(...)` with
 5 vs 6 params) are surfaced as a labeled group; each call site is pinned to the
@@ -134,7 +141,10 @@ arg count, different types) are reported as candidates rather than guessed.
 - [x] Persistent, self-healing per-file index cache (auto-picks up edits).
 - [x] Overloaded routines surfaced as a group; calls disambiguated by argument count.
 - [x] Per-table read/write access with columns written (INSERT/UPDATE/MERGE).
-- [ ] Read-column attribution (needs table schemas from DDL + name resolution).
+- [x] Read-column attribution via a DDL catalog (CREATE/ALTER TABLE), resolved at
+      project-build time so it stays correct as DDL changes.
+- [ ] DB-backed catalog (query the data dictionary) for schemas whose base DDL
+      isn't in the source tree (e.g. Flyway repos with only migrations).
 - [ ] Type-based overload resolution (needs argument-expression typing); spec↔body linking.
 - [ ] Cursor/variable symbol tables.
 - [ ] Multi-statement install scripts; triggers, types (`.tps`/`.tpb`), dynamic SQL.

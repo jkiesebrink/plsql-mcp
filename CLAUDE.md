@@ -42,9 +42,14 @@ extract/preprocess output changes** — otherwise old cached units are served.
 - `find_references` uses the call graph only (no variable/type references).
 - Table access (`Routine.table_access`): reads from SELECT `from_clause`
   (`enterQuery_block`), writes from INSERT/UPDATE/DELETE/MERGE handlers.
-  `columns_written` is precise (single-table DML); read columns are NOT
-  attributed (ambiguous without schema). `Routine.tables` stays as the flat
-  name list for back-compat.
+  `columns_written` is precise (single-table DML). `Routine.tables` stays as the
+  flat name list for back-compat.
+- Read columns: per-file capture stores catalog-FREE `Routine.read_queries`
+  (tables/aliases/refs) + `Unit.table_columns` (from CREATE/ALTER TABLE);
+  attribution to tables happens in `build_project_index` (`_resolve_read_columns`)
+  against the assembled `catalog`, so it recomputes each refresh and never goes
+  stale w.r.t. DDL edits. Dynamic DDL (EXECUTE IMMEDIATE) isn't captured — needs
+  a DB catalog.
 
 ## Dev
 ```bash

@@ -45,6 +45,9 @@ class ProjectIndex:
     _simple_names: set[str] = field(default_factory=set, repr=False)
     # simple name (lower) -> body routines defining it (spans packages)
     _bodies_by_name: dict[str, list[Routine]] = field(default_factory=dict, repr=False)
+    # DDL catalog: table (lower) -> set of column names (lower)
+    catalog: dict[str, set] = field(default_factory=dict, repr=False)
+    _read_columns: dict[int, dict] = field(default_factory=dict, repr=False)
 
     # --- symbol table ---------------------------------------------------
     def path_of(self, routine: Routine) -> str | None:
@@ -108,6 +111,14 @@ class ProjectIndex:
     def is_overloaded(self, routine: Routine) -> bool:
         return len(self.overloads_of(routine)) > 1
 
+    # --- read-column attribution ---------------------------------------
+    def read_columns_of(self, routine: Routine) -> dict[str, list[str]]:
+        """Columns this routine reads, attributed to tables via the DDL catalog.
+        table name -> sorted column names. Only columns we can confidently place
+        (qualified refs, or unqualified columns unique to one FROM table)."""
+        m = self._read_columns.get(id(routine), {})
+        return {t: sorted(cols) for t, cols in m.items()}
+
     def resolve_call(
         self, name: str, arg_count: int | None = None, in_package: str | None = None
     ) -> dict:
@@ -159,6 +170,11 @@ def build_project_index(root: str, pairs: list[tuple[str, Unit]]) -> ProjectInde
     without re-parsing. See :mod:`plsql_mcp.cache`.
     """
     index = ProjectIndex(root=os.path.abspath(root))
+    # Pass 1: assemble the DDL catalog from every file's CREATE TABLE columns.
+    for _path, unit in pairs:
+        for table, cols in unit.table_columns.items():
+            index.catalog.setdefault(table.lower(), set()).update(c.lower() for c in cols)
+    # Pass 2: routines + symbol table.
     for path, unit in pairs:
         fi = FileIndex(path=path, unit=unit)
         index.files.append(fi)
@@ -168,7 +184,34 @@ def build_project_index(root: str, pairs: list[tuple[str, Unit]]) -> ProjectInde
             index._simple_names.add(r.name.lower())
             if not r.is_declaration:
                 index._bodies_by_name.setdefault(r.name.lower(), []).append(r)
+    # Pass 3: attribute read columns against the now-complete catalog.
+    for r in index.routines:
+        cols = _resolve_read_columns(r, index.catalog)
+        if cols:
+            index._read_columns[id(r)] = cols
     return index
+
+
+def _resolve_read_columns(routine: Routine, catalog: dict[str, set]) -> dict[str, set]:
+    result: dict[str, set] = {}
+    for rq in routine.read_queries:
+        for ref in rq.refs:
+            col = ref.column.lower()
+            if ref.qualifier:
+                q = ref.qualifier.lower()
+                table = rq.aliases.get(q) or next(
+                    (t for t in rq.tables if t.lower() == q), None
+                )
+                if table is not None:
+                    cat = catalog.get(table.lower())
+                    if cat is None or col in cat:  # unknown catalog: trust the qualifier
+                        result.setdefault(table, set()).add(col)
+            else:
+                # unqualified: only attribute if exactly one FROM table has the column
+                cands = [t for t in rq.tables if col in catalog.get(t.lower(), ())]
+                if len(cands) == 1:
+                    result.setdefault(cands[0], set()).add(col)
+    return result
 
 
 def scan(root: str, extensions: tuple[str, ...] = DEFAULT_EXTENSIONS) -> ProjectIndex:

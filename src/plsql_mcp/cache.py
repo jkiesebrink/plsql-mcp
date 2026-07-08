@@ -25,7 +25,16 @@ import json
 import os
 from dataclasses import asdict
 
-from .analysis.extract import Call, Parameter, Routine, TableAccess, Unit, index_file
+from .analysis.extract import (
+    Call,
+    ColumnRef,
+    Parameter,
+    ReadQuery,
+    Routine,
+    TableAccess,
+    Unit,
+    index_file,
+)
 from .analysis.project import (
     DEFAULT_EXTENSIONS,
     ProjectIndex,
@@ -33,7 +42,7 @@ from .analysis.project import (
     iter_source_files,
 )
 
-CACHE_VERSION = 4  # bump when extract/preprocess output format or semantics change
+CACHE_VERSION = 5  # bump when extract/preprocess output format or semantics change
 
 
 # --- Unit (de)serialization ------------------------------------------------
@@ -41,6 +50,7 @@ def _unit_to_json(unit: Unit) -> dict:
     return {
         "packages": list(unit.packages),
         "routines": [asdict(r) for r in unit.routines],
+        "table_columns": {t: list(cols) for t, cols in unit.table_columns.items()},
     }
 
 
@@ -51,10 +61,28 @@ def _unit_from_json(data: dict) -> Unit:
         params = [Parameter(**p) for p in rr.pop("params")]
         call_sites = [Call(**c) for c in rr.pop("call_sites", [])]
         table_access = [TableAccess(**t) for t in rr.pop("table_access", [])]
+        read_queries = [
+            ReadQuery(
+                tables=list(rq.get("tables", [])),
+                aliases=dict(rq.get("aliases", {})),
+                refs=[ColumnRef(**c) for c in rq.get("refs", [])],
+            )
+            for rq in rr.pop("read_queries", [])
+        ]
         routines.append(
-            Routine(params=params, call_sites=call_sites, table_access=table_access, **rr)
+            Routine(
+                params=params,
+                call_sites=call_sites,
+                table_access=table_access,
+                read_queries=read_queries,
+                **rr,
+            )
         )
-    return Unit(packages=list(data["packages"]), routines=routines)
+    return Unit(
+        packages=list(data["packages"]),
+        routines=routines,
+        table_columns={t: list(cols) for t, cols in data.get("table_columns", {}).items()},
+    )
 
 
 def _sha1_file(path: str) -> str:
