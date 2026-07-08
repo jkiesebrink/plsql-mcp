@@ -7769,6 +7769,9 @@ regular_id
     | non_reserved_keywords_in_12c
     | non_reserved_keywords_in_18c
     | REGULAR_ID
+    // FILE_EXT ('FNC'|'PKB'|'PKS'|'PRC'|'TRG'|'VW') is lexed greedily; allow those
+    // words as ordinary identifiers (common Oracle aliases: prc, vw, trg, ...).
+    | FILE_EXT
     | AUDIT
     | ITEMS
     | BYTES
