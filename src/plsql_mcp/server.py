@@ -156,8 +156,35 @@ def get_calls(name: str) -> dict:
         "routine": r.qualified_name,
         "calls": idx.classify_calls(r),
         "internal_resolved": resolved,
-        "tables": sorted(set(r.tables)),
+        "tables": _table_usage(r),
     }
+
+
+def _table_usage(r) -> list[dict]:
+    """Per-table read/write access for a routine (writes carry columns)."""
+    out = []
+    for ta in sorted(r.table_access, key=lambda t: t.table.lower()):
+        out.append({
+            "table": ta.table,
+            "access": "read/write" if ta.reads and ta.writes
+            else "write" if ta.writes else "read",
+            "operations": sorted(set(ta.operations)),
+            "columns_written": sorted(set(ta.columns_written)),
+        })
+    return out
+
+
+@mcp.tool()
+def get_table_usage(name: str) -> dict:
+    """Show which tables/views a routine reads vs. writes, with the columns it
+    writes (from INSERT column lists, UPDATE SET, MERGE). Read access is
+    table-level; read columns are not attributed (see README)."""
+    idx = _get_index()
+    matches = [r for r in idx.find(name) if not r.is_declaration] or idx.find(name)
+    if not matches:
+        return {"error": f"routine not found: {name}"}
+    r = matches[0]
+    return {"routine": r.qualified_name, "tables": _table_usage(r)}
 
 
 @mcp.tool()

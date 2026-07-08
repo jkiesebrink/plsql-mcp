@@ -25,7 +25,7 @@ import json
 import os
 from dataclasses import asdict
 
-from .analysis.extract import Call, Parameter, Routine, Unit, index_file
+from .analysis.extract import Call, Parameter, Routine, TableAccess, Unit, index_file
 from .analysis.project import (
     DEFAULT_EXTENSIONS,
     ProjectIndex,
@@ -33,7 +33,7 @@ from .analysis.project import (
     iter_source_files,
 )
 
-CACHE_VERSION = 3  # bump when extract/preprocess output format or semantics change
+CACHE_VERSION = 4  # bump when extract/preprocess output format or semantics change
 
 
 # --- Unit (de)serialization ------------------------------------------------
@@ -50,7 +50,10 @@ def _unit_from_json(data: dict) -> Unit:
         rr = dict(rr)
         params = [Parameter(**p) for p in rr.pop("params")]
         call_sites = [Call(**c) for c in rr.pop("call_sites", [])]
-        routines.append(Routine(params=params, call_sites=call_sites, **rr))
+        table_access = [TableAccess(**t) for t in rr.pop("table_access", [])]
+        routines.append(
+            Routine(params=params, call_sites=call_sites, table_access=table_access, **rr)
+        )
     return Unit(packages=list(data["packages"]), routines=routines)
 
 

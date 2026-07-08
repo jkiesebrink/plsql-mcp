@@ -40,6 +40,11 @@ extract/preprocess output changes** — otherwise old cached units are served.
 - Spec declarations and bodies are both kept as separate `Routine`s (with
   `is_declaration`); they aren't yet merged into a single node.
 - `find_references` uses the call graph only (no variable/type references).
+- Table access (`Routine.table_access`): reads from SELECT `from_clause`
+  (`enterQuery_block`), writes from INSERT/UPDATE/DELETE/MERGE handlers.
+  `columns_written` is precise (single-table DML); read columns are NOT
+  attributed (ambiguous without schema). `Routine.tables` stays as the flat
+  name list for back-compat.
 
 ## Dev
 ```bash

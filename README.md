@@ -110,7 +110,15 @@ with your coding agent. Example Claude Code MCP config:
 Tools exposed: `list_packages`, `list_routines`, `get_signature`,
 `find_definition`, `find_references`, `get_calls` (with internal/builtin/external
 classification and per-call overload resolution by argument count),
-`find_callers`, `reindex`.
+`get_table_usage` (per-table read/write + written columns), `find_callers`,
+`reindex`.
+
+Table usage records, per routine, which tables/views are **read** vs. **written**
+(SELECT vs. INSERT/UPDATE/DELETE/MERGE) and, for writes, the **columns written**
+(from INSERT column lists, UPDATE `SET`, MERGE — all single-table and precise).
+Read access is table-level: attributing an unqualified column in a join to its
+table needs the table schemas and full name resolution, so read columns are not
+guessed.
 
 Overloaded routines (same name, different parameters — e.g. `get_avg(...)` with
 5 vs 6 params) are surfaced as a labeled group; each call site is pinned to the
@@ -125,8 +133,10 @@ arg count, different types) are reported as candidates rather than guessed.
 - [x] `find_definition` / `find_references` tools.
 - [x] Persistent, self-healing per-file index cache (auto-picks up edits).
 - [x] Overloaded routines surfaced as a group; calls disambiguated by argument count.
+- [x] Per-table read/write access with columns written (INSERT/UPDATE/MERGE).
+- [ ] Read-column attribution (needs table schemas from DDL + name resolution).
 - [ ] Type-based overload resolution (needs argument-expression typing); spec↔body linking.
-- [ ] Column-level table usage (read vs. write) and cursor/variable symbol tables.
+- [ ] Cursor/variable symbol tables.
 - [ ] Multi-statement install scripts; triggers, types (`.tps`/`.tpb`), dynamic SQL.
 - [ ] Optional packaging as a reusable **Skill** in addition to the MCP server.
 

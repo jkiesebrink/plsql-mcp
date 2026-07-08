@@ -37,6 +37,25 @@ class Call:
 
 
 @dataclass
+class TableAccess:
+    """How a routine touches one table/view.
+
+    ``operations`` records the DML kinds seen (select/insert/update/delete/merge).
+    ``columns_written`` is precise — it comes from INSERT column lists, UPDATE
+    ``SET`` targets, and MERGE update targets, which are single-table and
+    unambiguous. Read *columns* are intentionally not attributed: tying an
+    unqualified column in a join/expression to a table needs schema + full name
+    resolution, so reads are tracked at table granularity only.
+    """
+
+    table: str
+    reads: bool = False
+    writes: bool = False
+    operations: list[str] = field(default_factory=list)
+    columns_written: list[str] = field(default_factory=list)
+
+
+@dataclass
 class Routine:
     name: str
     kind: str  # "procedure" | "function"
@@ -46,9 +65,10 @@ class Routine:
     start_line: int = 0
     end_line: int = 0
     calls: list[str] = field(default_factory=list)  # distinct callee names
-    tables: list[str] = field(default_factory=list)  # tables/views referenced
+    tables: list[str] = field(default_factory=list)  # tables/views referenced (any access)
     is_declaration: bool = False  # True = spec/forward decl (no body)
     call_sites: list[Call] = field(default_factory=list)  # every call, with arity
+    table_access: list[TableAccess] = field(default_factory=list)  # read/write per table
 
     @property
     def qualified_name(self) -> str:
@@ -279,13 +299,110 @@ class _IndexBuilder(PlSqlParserListener):
             fa = fa[0] if fa else None
         self._record_call(_text(routine_names[0]), _arg_count(fa))
 
-    def enterTableview_name(self, ctx: PlSqlParser.Tableview_nameContext):
+    # --- table read/write access ---------------------------------------
+    def _touch_table(self, table, op, write, cols=None):
+        if not self._routine_stack or not table:
+            return
+        top = self._routine_stack[-1]
+        ta = next((t for t in top.table_access if t.table.lower() == table.lower()), None)
+        if ta is None:
+            ta = TableAccess(table=table)
+            top.table_access.append(ta)
+            if table not in top.tables:
+                top.tables.append(table)
+        if op not in ta.operations:
+            ta.operations.append(op)
+        if write:
+            ta.writes = True
+        else:
+            ta.reads = True
+        for c in cols or []:
+            if c and c not in ta.columns_written:
+                ta.columns_written.append(c)
+
+    @staticmethod
+    def _tv_name(tv) -> str:
+        return _name(tv.identifier()) if tv is not None else ""
+
+    @staticmethod
+    def _col(cn) -> str:
+        """Last segment of a column_name, unquoted (SET/INSERT targets are simple)."""
+        return _unquote(_text(cn).split(".")[-1])
+
+    @staticmethod
+    def _find_tableview_names(ctx) -> list:
+        found, stack = [], [ctx]
+        while stack:
+            node = stack.pop()
+            for i in range(node.getChildCount()):
+                child = node.getChild(i)
+                if isinstance(child, PlSqlParser.Tableview_nameContext):
+                    found.append(child)
+                if child.getChildCount() > 0:
+                    stack.append(child)
+        return found
+
+    def _gtr_table(self, gtr) -> str:
+        """Resolve the target table of a general_table_ref (DML target)."""
+        if gtr is None:
+            return ""
+        dtec = gtr.dml_table_expression_clause()
+        if dtec is not None and dtec.tableview_name() is not None:
+            return self._tv_name(dtec.tableview_name())
+        tvs = self._find_tableview_names(gtr)
+        return self._tv_name(tvs[0]) if tvs else ""
+
+    def enterQuery_block(self, ctx: PlSqlParser.Query_blockContext):
+        """Tables in a SELECT's FROM clause are reads."""
         if not self._routine_stack:
             return
-        name = _text(ctx.identifier())
-        top = self._routine_stack[-1]
-        if name and name not in top.tables:
-            top.tables.append(name)
+        fc = ctx.from_clause()
+        if fc is None:
+            return
+        for tv in self._find_tableview_names(fc):
+            self._touch_table(self._tv_name(tv), "select", write=False)
+
+    def enterUpdate_statement(self, ctx: PlSqlParser.Update_statementContext):
+        cols = []
+        usc = ctx.update_set_clause()
+        if usc is not None:
+            for cbu in usc.column_based_update_set_clause():
+                if cbu.column_name() is not None:
+                    cols.append(self._col(cbu.column_name()))
+                pcl = cbu.paren_column_list()
+                if pcl is not None:
+                    cols.extend(self._col(c) for c in pcl.column_list().column_name())
+        self._touch_table(self._gtr_table(ctx.general_table_ref()), "update", True, cols)
+
+    def enterDelete_statement(self, ctx: PlSqlParser.Delete_statementContext):
+        self._touch_table(self._gtr_table(ctx.general_table_ref()), "delete", True)
+
+    def enterInsert_statement(self, ctx: PlSqlParser.Insert_statementContext):
+        sti = ctx.single_table_insert()
+        if sti is None:
+            return  # multi-table insert: handled via its SELECT (reads) only
+        iic = sti.insert_into_clause()
+        if iic is None:
+            return
+        cols = []
+        pcl = iic.paren_column_list()
+        if pcl is not None:
+            cols = [self._col(c) for c in pcl.column_list().column_name()]
+        self._touch_table(self._gtr_table(iic.general_table_ref()), "insert", True, cols)
+
+    def enterMerge_statement(self, ctx: PlSqlParser.Merge_statementContext):
+        stvs = ctx.selected_tableview()
+        if not stvs:
+            return
+        cols = []
+        muc = ctx.merge_update_clause()
+        if muc is not None:
+            cols = [self._col(me.column_name()) for me in muc.merge_element()
+                    if me.column_name() is not None]
+        target = self._tv_name(stvs[0].tableview_name()) if stvs[0].tableview_name() else ""
+        self._touch_table(target, "merge", True, cols)
+        if len(stvs) > 1 and stvs[1].tableview_name() is not None:
+            self._touch_table(self._tv_name(stvs[1].tableview_name()), "select", False)
 
 
 def build_index(result: ParseResult) -> Unit:
