@@ -72,7 +72,10 @@ def reindex(force: bool = False) -> str:
 @mcp.tool()
 def list_packages() -> list[str]:
     """List all PL/SQL package names found in the project (deduped
-    case-insensitively, so a spec and body that differ only in case count once)."""
+    case-insensitively, so a spec and body that differ only in case count once).
+
+    Reflects the live source at call time; call again for current results — do
+    not reuse an earlier answer, the codebase may have changed."""
     return _get_index().package_names()
 
 
@@ -84,6 +87,9 @@ def list_routines(package: str | None = None, include_declarations: bool = False
     indexed. Set include_declarations=True to also get spec/forward declarations
     as separate entries. Overloads (same name, different parameters) appear once
     per overload and are flagged with ``overloaded`` / ``overload_count``.
+
+    Reflects the live source at call time; call again for current results — do
+    not reuse an earlier answer, the codebase may have changed.
     """
     idx = _get_index()
     routines = idx.logical_routines(include_declarations=include_declarations)
@@ -99,6 +105,9 @@ def get_signature(name: str) -> list[dict]:
 
     Returns one entry per match; an overloaded routine yields several, each with
     its own parameter list — compare ``min_args``/``max_args`` to tell them apart.
+
+    Reflects the live source at call time; call again for current results — do
+    not reuse an earlier answer, the codebase may have changed.
     """
     idx = _get_index()
     matches = idx.find(name)
@@ -115,7 +124,10 @@ def get_signature(name: str) -> list[dict]:
 
 @mcp.tool()
 def find_callers(name: str) -> list[dict]:
-    """Find every routine that calls the named routine (reverse call graph)."""
+    """Find every routine that calls the named routine (reverse call graph).
+
+    Reflects the live source at call time; call again for current results — do
+    not reuse an earlier answer, the codebase may have changed."""
     idx = _get_index()
     return [_routine_summary(r, idx) for r in idx.callers_of(name)]
 
@@ -129,6 +141,9 @@ def get_calls(name: str) -> dict:
     ``internal_resolved`` pins each call site to the specific overload it targets
     by argument count where that is unambiguous; otherwise it lists the candidate
     overloads.
+
+    Reflects the live source at call time; call again for current results — do
+    not reuse an earlier answer, the codebase may have changed.
     """
     idx = _get_index()
     matches = [r for r in idx.find(name) if not r.is_declaration] or idx.find(name)
@@ -188,7 +203,10 @@ def get_table_usage(name: str) -> dict:
     written (INSERT column lists, UPDATE SET, MERGE) and the columns read
     (attributed to tables via the DDL catalog). Unqualified columns that exist in
     more than one joined table, or columns of tables with no CREATE TABLE in the
-    project, are omitted rather than guessed."""
+    project, are omitted rather than guessed.
+
+    Reflects the live source at call time; call again for current results — do
+    not reuse an earlier answer, the codebase may have changed."""
     idx = _get_index()
     matches = [r for r in idx.find(name) if not r.is_declaration] or idx.find(name)
     if not matches:
@@ -200,7 +218,10 @@ def get_table_usage(name: str) -> dict:
 @mcp.tool()
 def find_definition(name: str) -> list[dict]:
     """Locate where a routine is defined (file + line), preferring the body
-    over spec/forward declarations. Overloads yield one entry each."""
+    over spec/forward declarations. Overloads yield one entry each.
+
+    Reflects the live source at call time; call again for current results — do
+    not reuse an earlier answer, the codebase may have changed."""
     idx = _get_index()
     return [
         {**_routine_summary(d.routine, idx), "file": d.path}
@@ -210,7 +231,10 @@ def find_definition(name: str) -> list[dict]:
 
 @mcp.tool()
 def find_references(name: str) -> list[dict]:
-    """Find every routine that references (calls) the named routine."""
+    """Find every routine that references (calls) the named routine.
+
+    Reflects the live source at call time; call again for current results — do
+    not reuse an earlier answer, the codebase may have changed."""
     idx = _get_index()
     return [
         {**_routine_summary(r, idx), "file": idx.path_of(r)}
