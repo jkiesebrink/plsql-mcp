@@ -24,6 +24,16 @@ class Parameter:
     name: str
     mode: str  # IN | OUT | INOUT | IN OUT | ""
     type: str
+    has_default: bool = False  # has a DEFAULT / := value (so may be omitted)
+
+
+@dataclass
+class Call:
+    """A single call site: the (qualified) callee name and how many arguments
+    were passed. The arg count is what lets us disambiguate overloads."""
+
+    name: str
+    arg_count: int
 
 
 @dataclass
@@ -35,13 +45,26 @@ class Routine:
     return_type: str | None = None
     start_line: int = 0
     end_line: int = 0
-    calls: list[str] = field(default_factory=list)  # routine names referenced
+    calls: list[str] = field(default_factory=list)  # distinct callee names
     tables: list[str] = field(default_factory=list)  # tables/views referenced
     is_declaration: bool = False  # True = spec/forward decl (no body)
+    call_sites: list[Call] = field(default_factory=list)  # every call, with arity
 
     @property
     def qualified_name(self) -> str:
         return f"{self.container}.{self.name}" if self.container else self.name
+
+    @property
+    def min_args(self) -> int:
+        """Fewest arguments a caller must pass (params without a default)."""
+        return sum(1 for p in self.params if not p.has_default)
+
+    @property
+    def max_args(self) -> int:
+        return len(self.params)
+
+    def accepts_arg_count(self, n: int) -> bool:
+        return self.min_args <= n <= self.max_args
 
     @property
     def signature(self) -> str:
@@ -111,9 +134,18 @@ def _params_from(ctx) -> list[Parameter]:
                 name=name,
                 mode=" ".join(modes),
                 type=_text(type_spec) if type_spec else "",
+                has_default=p.default_value_part() is not None,
             )
         )
     return out
+
+
+def _arg_count(func_arg_ctx) -> int:
+    """Number of arguments in a function_argument node ('(' a, b, c ')')."""
+    if func_arg_ctx is None:
+        return 0
+    args = func_arg_ctx.argument()
+    return len(args) if args else 0
 
 
 class _IndexBuilder(PlSqlParserListener):
@@ -209,13 +241,14 @@ class _IndexBuilder(PlSqlParserListener):
         self._end_routine()
 
     # --- references (heuristic) ----------------------------------------
-    def _record_call(self, callee: str) -> None:
+    def _record_call(self, callee: str, arg_count: int) -> None:
         if not self._routine_stack or not callee:
             return
         callee = _norm_call(callee)
         top = self._routine_stack[-1]
         if callee not in top.calls:
             top.calls.append(callee)
+        top.call_sites.append(Call(name=callee, arg_count=arg_count))
 
     def enterGeneral_element_part(self, ctx: PlSqlParser.General_element_partContext):
         """A parenthesised id_expression is treated as a routine call.
@@ -225,7 +258,8 @@ class _IndexBuilder(PlSqlParserListener):
         table). Captures the qualified name (``pkg.proc``) when the reference is
         dotted, so calls can be resolved against packages.
         """
-        if not self._routine_stack or not ctx.function_argument():
+        func_args = ctx.function_argument()
+        if not self._routine_stack or not func_args:
             return
         name = _text(ctx.id_expression())
         parent = ctx.parentCtx
@@ -233,13 +267,17 @@ class _IndexBuilder(PlSqlParserListener):
             left = parent.general_element()
             if left is not None:
                 name = f"{_text(left)}.{name}"
-        self._record_call(name)
+        self._record_call(name, _arg_count(func_args[0]))
 
     def enterCall_statement(self, ctx: PlSqlParser.Call_statementContext):
         """A procedure call in statement position (e.g. ``log_change(...)``)."""
         routine_names = ctx.routine_name()
-        if routine_names:
-            self._record_call(_text(routine_names[0]))
+        if not routine_names:
+            return
+        fa = ctx.function_argument()
+        if isinstance(fa, list):  # grammar allows several; take the first
+            fa = fa[0] if fa else None
+        self._record_call(_text(routine_names[0]), _arg_count(fa))
 
     def enterTableview_name(self, ctx: PlSqlParser.Tableview_nameContext):
         if not self._routine_stack:

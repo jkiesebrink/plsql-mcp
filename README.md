@@ -109,7 +109,13 @@ with your coding agent. Example Claude Code MCP config:
 
 Tools exposed: `list_packages`, `list_routines`, `get_signature`,
 `find_definition`, `find_references`, `get_calls` (with internal/builtin/external
-classification), `find_callers`, `reindex`.
+classification and per-call overload resolution by argument count),
+`find_callers`, `reindex`.
+
+Overloaded routines (same name, different parameters — e.g. `get_avg(...)` with
+5 vs 6 params) are surfaced as a labeled group; each call site is pinned to the
+specific overload by argument count when unambiguous. Type-only overloads (same
+arg count, different types) are reported as candidates rather than guessed.
 
 ## Roadmap
 
@@ -118,7 +124,8 @@ classification), `find_callers`, `reindex`.
 - [x] Static call resolution: classify calls as internal / built-in / external.
 - [x] `find_definition` / `find_references` tools.
 - [x] Persistent, self-healing per-file index cache (auto-picks up edits).
-- [ ] Overload-aware resolution and explicit spec↔body linking (one node per routine).
+- [x] Overloaded routines surfaced as a group; calls disambiguated by argument count.
+- [ ] Type-based overload resolution (needs argument-expression typing); spec↔body linking.
 - [ ] Column-level table usage (read vs. write) and cursor/variable symbol tables.
 - [ ] Multi-statement install scripts; triggers, types (`.tps`/`.tpb`), dynamic SQL.
 - [ ] Optional packaging as a reusable **Skill** in addition to the MCP server.

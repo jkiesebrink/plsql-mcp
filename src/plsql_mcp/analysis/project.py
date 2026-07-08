@@ -43,6 +43,8 @@ class ProjectIndex:
     routines: list[Routine] = field(default_factory=list)
     _path_by_routine: dict[int, str] = field(default_factory=dict, repr=False)
     _simple_names: set[str] = field(default_factory=set, repr=False)
+    # simple name (lower) -> body routines defining it (spans packages)
+    _bodies_by_name: dict[str, list[Routine]] = field(default_factory=dict, repr=False)
 
     # --- symbol table ---------------------------------------------------
     def path_of(self, routine: Routine) -> str | None:
@@ -92,6 +94,49 @@ class ProjectIndex:
                 external.append(c)
         return {"internal": internal, "builtin": builtin, "external": external}
 
+    # --- overloads ------------------------------------------------------
+    def overloads_of(self, routine: Routine) -> list[Routine]:
+        """All body routines sharing this routine's package + name (itself
+        included). Length > 1 means it is overloaded."""
+        same = [
+            r
+            for r in self._bodies_by_name.get(routine.name.lower(), [])
+            if (r.container or "") == (routine.container or "")
+        ]
+        return same or [routine]
+
+    def is_overloaded(self, routine: Routine) -> bool:
+        return len(self.overloads_of(routine)) > 1
+
+    def resolve_call(
+        self, name: str, arg_count: int | None = None, in_package: str | None = None
+    ) -> dict:
+        """Resolve a (possibly qualified) call to the internal routine(s) it
+        targets, disambiguating overloads by argument count when possible.
+
+        Returns ``{"candidates": [...], "resolved": Routine|None, "ambiguous": bool}``.
+        ``resolved`` is set only when exactly one candidate matches; ``ambiguous``
+        is True when several overloads remain compatible (e.g. differ only by
+        type, or defaults make the arg count fit more than one).
+        """
+        simple = _simple(name)
+        qualifier = name.lower().rsplit(".", 1)[0].strip('"') if "." in name else None
+        candidates = list(self._bodies_by_name.get(simple, []))
+        if qualifier:  # dotted call: restrict to that package
+            candidates = [c for c in candidates if (c.container or "").lower() == qualifier]
+        elif in_package:  # unqualified: prefer the caller's own package if it defines it
+            same_pkg = [c for c in candidates if (c.container or "").lower() == in_package.lower()]
+            if same_pkg:
+                candidates = same_pkg
+
+        matched = candidates
+        if arg_count is not None and len(candidates) > 1:
+            by_arity = [c for c in candidates if c.accepts_arg_count(arg_count)]
+            if by_arity:
+                matched = by_arity
+        resolved = matched[0] if len(matched) == 1 else None
+        return {"candidates": matched, "resolved": resolved, "ambiguous": len(matched) > 1}
+
 
 def iter_source_files(
     root: str, extensions: tuple[str, ...] = DEFAULT_EXTENSIONS
@@ -121,6 +166,8 @@ def build_project_index(root: str, pairs: list[tuple[str, Unit]]) -> ProjectInde
             index.routines.append(r)
             index._path_by_routine[id(r)] = path
             index._simple_names.add(r.name.lower())
+            if not r.is_declaration:
+                index._bodies_by_name.setdefault(r.name.lower(), []).append(r)
     return index
 
 

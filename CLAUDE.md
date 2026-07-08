@@ -32,9 +32,11 @@ extract/preprocess output changes** — otherwise old cached units are served.
 
 ## Known limitations (see README Roadmap)
 - Call extraction is recall-biased at the parse layer; `project.classify_calls`
-  then buckets each call as internal / builtin / external using the symbol table
-  (`builtins.py`) — but resolution is by **simple name**, so overloads and two
-  packages sharing a routine name aren't disambiguated yet.
+  buckets each call as internal / builtin / external via the symbol table
+  (`builtins.py`). Overloads are disambiguated by **argument count**
+  (`Routine.min_args`/`max_args`, `project.resolve_call`); type-only overloads
+  (same arity, different types) stay ambiguous — reported as candidates, not
+  guessed (would need argument-expression typing).
 - Spec declarations and bodies are both kept as separate `Routine`s (with
   `is_declaration`); they aren't yet merged into a single node.
 - `find_references` uses the call graph only (no variable/type references).
