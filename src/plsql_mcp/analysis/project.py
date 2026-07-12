@@ -14,8 +14,11 @@ from .builtins import is_builtin
 from .extract import Routine, Unit, index_file
 
 # Common Oracle PL/SQL source extensions. .pks/.pkb = package spec/body,
-# .prc = procedure, .fnc = function, .trg = trigger, .bdy/.sql = generic.
-DEFAULT_EXTENSIONS = (".sql", ".pks", ".pkb", ".prc", ".fnc", ".trg", ".bdy", ".tps", ".tpb")
+# .pck = spec+body in one file, .prc = procedure, .fnc = function, .trg = trigger,
+# .bdy/.sql = generic.
+DEFAULT_EXTENSIONS = (
+    ".sql", ".pks", ".pkb", ".pck", ".prc", ".fnc", ".trg", ".bdy", ".tps", ".tpb"
+)
 
 
 def _simple(name: str) -> str:

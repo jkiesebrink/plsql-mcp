@@ -72,6 +72,31 @@ def test_private_body_only_routine_is_listed():
     assert names == {"priv", "pub"}
 
 
+def test_pck_extension_scanned():
+    from plsql_mcp.analysis.project import DEFAULT_EXTENSIONS
+    assert ".pck" in DEFAULT_EXTENSIONS
+
+
+def test_combined_spec_and_body_in_one_file():
+    # A .pck file holds both the spec and body — both must extract, and the
+    # listing collapses to the bodies (declarations merged into their bodies).
+    src = (
+        "CREATE OR REPLACE PACKAGE combo AS\n"
+        "  FUNCTION f1 RETURN NUMBER;\n  PROCEDURE p1(a IN NUMBER);\nEND combo;\n/\n"
+        "CREATE OR REPLACE PACKAGE BODY combo AS\n"
+        "  FUNCTION f1 RETURN NUMBER IS BEGIN RETURN 1; END;\n"
+        "  PROCEDURE p1(a IN NUMBER) IS BEGIN NULL; END;\nEND combo;\n/\n"
+    )
+    unit = index_text(src)
+    assert unit.packages == ["combo"]
+    assert sum(r.is_declaration for r in unit.routines) == 2  # spec
+    assert sum(not r.is_declaration for r in unit.routines) == 2  # body
+    idx = build_project_index("x", [("combo.pck", unit)])
+    assert {(r.name.lower(), r.is_declaration) for r in idx.logical_routines()} == {
+        ("f1", False), ("p1", False)
+    }
+
+
 def test_spec_and_body_collapse_across_case_and_files():
     spec = ("CREATE OR REPLACE PACKAGE CHR_X AS\n"
             "  PROCEDURE go(a IN NUMBER); END;\n/\n")
