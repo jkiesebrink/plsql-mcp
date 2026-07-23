@@ -25,6 +25,7 @@ _JAR = os.environ.get("PLSQL_EXTRACTOR_JAR") or os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "native", "plsql-extractor.jar"
 )
 _JAVA = os.environ.get("JAVA", "java")
+_JAVA_OPTS = os.environ.get("PLSQL_JAVA_OPTS", "").split()
 
 
 def available() -> bool:
@@ -46,7 +47,7 @@ def extract_sources(sources: dict[str, str], timeout: float = 600.0) -> dict[str
         payload += f"{len(b)}\t{key}\n".encode("utf-8")
         payload += b
     proc = subprocess.run(
-        [_JAVA, "-jar", _JAR],
+        [_JAVA, *_JAVA_OPTS, "-jar", _JAR],
         input=bytes(payload),
         capture_output=True,
         timeout=timeout,

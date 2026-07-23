@@ -142,10 +142,12 @@ class IndexCache:
         self,
         root: str,
         extensions: tuple[str, ...] = DEFAULT_EXTENSIONS,
+        exclude_dirs: tuple[str, ...] = (),
         cache_dir: str | None = None,
     ) -> None:
         self.root = os.path.abspath(root)
         self.extensions = extensions
+        self.exclude_dirs = exclude_dirs
         self.cache_dir = cache_dir or default_cache_dir(self.root)
         self.index_path = os.path.join(self.cache_dir, "index.json")
         # path -> {"mtime_ns": int, "size": int, "sha1": str, "unit": Unit}
@@ -208,7 +210,7 @@ class IndexCache:
             self._loaded = True
 
         self.last_reparsed = self.last_reused = 0
-        current = set(iter_source_files(self.root, self.extensions))
+        current = set(iter_source_files(self.root, self.extensions, self.exclude_dirs))
         changed = False
 
         for gone in set(self._entries) - current:

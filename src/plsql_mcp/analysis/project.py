@@ -191,11 +191,20 @@ class ProjectIndex:
 
 
 def iter_source_files(
-    root: str, extensions: tuple[str, ...] = DEFAULT_EXTENSIONS
+    root: str,
+    extensions: tuple[str, ...] = DEFAULT_EXTENSIONS,
+    exclude_dirs: tuple[str, ...] = (),
 ) -> list[str]:
-    """All PL/SQL source paths under ``root``, sorted for determinism."""
+    """All PL/SQL source paths under ``root``, sorted for determinism.
+
+    ``exclude_dirs`` names (case-insensitive) are pruned from the walk
+    entirely, so their subtrees are never even stat'd.
+    """
+    excl = {d.lower() for d in exclude_dirs}
     out = []
-    for dirpath, _dirs, filenames in os.walk(root):
+    for dirpath, dirs, filenames in os.walk(root):
+        if excl:
+            dirs[:] = [d for d in dirs if d.lower() not in excl]
         for fn in filenames:
             if fn.lower().endswith(extensions):
                 out.append(os.path.join(dirpath, fn))

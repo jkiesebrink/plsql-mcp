@@ -18,7 +18,17 @@ from .cache import IndexCache
 mcp = FastMCP("plsql-mcp")
 
 _ROOT = os.environ.get("PLSQL_ROOT", os.getcwd())
-_cache = IndexCache(_ROOT)
+_EXTENSIONS = tuple(
+    e.strip().lower() for e in os.environ.get("PLSQL_EXTENSIONS", "").split(",") if e.strip()
+) or None
+_EXCLUDE_DIRS = tuple(
+    d.strip() for d in os.environ.get("PLSQL_EXCLUDE_DIRS", "").split(",") if d.strip()
+)
+_cache = IndexCache(
+    _ROOT,
+    **({"extensions": _EXTENSIONS} if _EXTENSIONS else {}),
+    exclude_dirs=_EXCLUDE_DIRS,
+)
 
 
 def _get_index() -> ProjectIndex:
