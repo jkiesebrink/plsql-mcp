@@ -23,9 +23,9 @@ import re
 
 # SQL*Plus commands with no plausible collision with PL/SQL statement starts.
 # Deliberately excludes collision-prone words (exit, run, get, list, col, var,
-# print, show, clear, start, etc.) and handles SET separately below.
+# print, show, clear, start, etc.) and handles SET and CONNECT separately below.
 _SQLPLUS_COMMANDS = (
-    "prompt", "define", "undefine", "whenever", "spool", "connect", "conn",
+    "prompt", "define", "undefine", "whenever", "spool",
     "disconnect", "disc", "remark", "rem", "ttitle", "btitle", "startup",
     "shutdown", "pause", "accept",
 )
@@ -47,6 +47,11 @@ _CMD_RE = re.compile(
 _SET_RE = re.compile(
     r"^\s*set\s+(" + "|".join(_SET_OPTIONS) + r")\b", re.IGNORECASE
 )
+
+# SQL*Plus `CONNECT`/`CONN` collides with the PL/SQL hierarchical-query
+# `CONNECT BY` clause, so it's excluded from _SQLPLUS_COMMANDS above and
+# matched separately here, with `CONNECT BY` carved out explicitly.
+_CONNECT_RE = re.compile(r"^\s*conn(?:ect)?\b(?!\s+by\b)", re.IGNORECASE)
 
 # Substitution variables: &&name or &name, optional trailing dot. Replaced with
 # a placeholder identifier so the surrounding SQL/PLSQL still tokenises.
@@ -89,6 +94,8 @@ def strip_conditional_compilation(source: str) -> str:
 
 def _is_sqlplus_line(line: str) -> bool:
     if _CMD_RE.match(line):
+        return True
+    if _CONNECT_RE.match(line):
         return True
     # SQL*Plus SET: known option and no '=' (which UPDATE ... SET always has).
     if _SET_RE.match(line) and "=" not in line:
