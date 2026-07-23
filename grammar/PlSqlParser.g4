@@ -6206,9 +6206,13 @@ table_ref_list
 // according the SQL reference this should not be possible
 // according to he reality it is. Here we probably apply pivot/unpivot onto whole join clause
 // eventhough it is not enclosed in parenthesis. See pivot examples 09,10,11
+//
+// NOTE: joins may also follow a pivot/unpivot clause (joining further tables to
+// the pivoted/unpivoted result), so pivot/unpivot can't be pinned to the tail
+// of the alternation - interleave them with join_clause instead.
 
 table_ref
-    : table_ref_aux join_clause* (pivot_clause | unpivot_clause)?
+    : table_ref_aux (join_clause | pivot_clause | unpivot_clause)*
     ;
 
 table_ref_aux
