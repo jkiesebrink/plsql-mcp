@@ -1,6 +1,9 @@
 # CLAUDE.md — plsql-mcp
 
-Working notes for AI agents editing this repo.
+Working notes for AI agents editing this repo. For the full architectural
+walkthrough (why there are two parser backends, the warm-up/caching model,
+how to run this for one file, how to debug a parse failure), see `AGENTS.md`
+and the `AGENTS.md` in `grammar/`, `native/`, and `src/plsql_mcp/`.
 
 ## What this is
 An Oracle PL/SQL parser (ANTLR4, Python target) whose output is a structural
