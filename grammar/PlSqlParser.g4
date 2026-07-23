@@ -5736,7 +5736,7 @@ cursor_declaration
     ;
 
 parameter_spec
-    : parameter_name (IN? type_spec)? default_value_part?
+    : parameter_name (IN | OUT | INOUT | NOCOPY)* type_spec? default_value_part?
     ;
 
 exception_declaration
@@ -6558,6 +6558,9 @@ dml_table_expression_clause
     : table_collection_expression
     | '(' select_statement subquery_restriction_clause? ')'
     | tableview_name hierarchies_clause? sample_clause?
+    // Table (pipelined/polymorphic) function called directly in the FROM
+    // clause without the TABLE(...) wrapper - valid since Oracle 18c.
+    | routine_name function_argument
     | json_table_clause (AS identifier)?
     | LATERAL '(' subquery subquery_restriction_clause? ')'
     // Deprecated Oracle 10/11 RELATIONAL alias for casting object-types to relational tables
@@ -6597,7 +6600,7 @@ expression
     ;
 
 cursor_expression
-    : CURSOR '(' subquery ')'
+    : CURSOR '(' with_clause? subquery ')'
     ;
 
 logical_expression
@@ -6826,8 +6829,8 @@ standard_function
 
 //see as https://docs.oracle.com/en/database/oracle/oracle-database/21/sqlrf/JSON_ARRAY.html#GUID-46CDB3AF-5795-455B-85A8-764528CEC43B
 json_function
-    : JSON_ARRAY '(' json_array_element (',' json_array_element)* json_on_null_clause? json_return_clause? STRICT? ')'
-    | JSON_ARRAYAGG '(' expression (FORMAT JSON)? order_by_clause? json_on_null_clause? json_return_clause? STRICT? ')'
+    : JSON_ARRAY '(' json_array_element (',' json_array_element)* json_on_null_clause? json_return_clause? STRICT? PRETTY? ')'
+    | JSON_ARRAYAGG '(' expression (FORMAT JSON)? order_by_clause? json_on_null_clause? json_return_clause? STRICT? PRETTY? ')'
     | JSON_OBJECT '(' json_object_content ')'
     | JSON_OBJECTAGG '(' KEY? expression VALUE expression ((NULL_ | ABSENT) ON NULL_)? (
         RETURNING (VARCHAR2 ('(' UNSIGNED_INTEGER ( BYTE | CHAR)? ')')? | CLOB | BLOB)
@@ -6846,7 +6849,7 @@ json_function
     ;
 
 json_object_content
-    : (json_object_entry (',' json_object_entry)* | '*') json_on_null_clause? json_return_clause? STRICT? (
+    : (json_object_entry (',' json_object_entry)* | '*') json_on_null_clause? json_return_clause? STRICT? PRETTY? (
         WITH UNIQUE KEYS
     )?
     ;
@@ -6872,7 +6875,7 @@ json_on_null_clause
     ;
 
 json_return_clause
-    : RETURNING (VARCHAR2 ('(' UNSIGNED_INTEGER ( BYTE | CHAR)? ')')? | CLOB | BLOB)
+    : RETURNING (VARCHAR2 ('(' UNSIGNED_INTEGER ( BYTE | CHAR)? ')')? | CLOB | BLOB) (FORMAT JSON)? PRETTY? ASCII?
     ;
 
 json_transform_op
@@ -6897,15 +6900,17 @@ json_column_clause
     ;
 
 json_column_definition
-    : expression json_value_return_type? (EXISTS? PATH CHAR_STRING | TRUNCATE (PATH CHAR_STRING)?)? json_query_on_error_clause?
+    // PATH normally takes a quoted JSON-path literal, but Oracle also accepts
+    // a bare identifier (implicitly matching a same-named top-level key).
+    : expression json_value_return_type? (EXISTS? PATH (CHAR_STRING | identifier) | TRUNCATE (PATH (CHAR_STRING | identifier))?)? json_query_on_error_clause?
         json_query_on_empty_clause?
-    | expression json_query_return_type? TRUNCATE? FORMAT JSON json_query_wrapper_clause? PATH CHAR_STRING
+    | expression json_query_return_type? TRUNCATE? FORMAT JSON json_query_wrapper_clause? PATH (CHAR_STRING | identifier)
     | NESTED PATH? expression ('[' ASTERISK ']')? json_column_clause
     | expression FOR ORDINALITY
     ;
 
 json_query_returning_clause
-    : (RETURNING json_query_return_type)? PRETTY? ASCII?
+    : (RETURNING json_query_return_type (FORMAT JSON)?)? PRETTY? ASCII?
     ;
 
 json_query_return_type
@@ -6920,11 +6925,11 @@ json_query_wrapper_clause
     ;
 
 json_query_on_error_clause
-    : (ERROR | NULL_ | EMPTY_ | EMPTY_ ARRAY | EMPTY_ OBJECT)? ON ERROR
+    : (ERROR | NULL_ | EMPTY_ | EMPTY_ ARRAY | EMPTY_ OBJECT | DEFAULT literal)? ON ERROR
     ;
 
 json_query_on_empty_clause
-    : (ERROR | NULL_ | EMPTY_ | EMPTY_ ARRAY | EMPTY_ OBJECT)? ON EMPTY_
+    : (ERROR | NULL_ | EMPTY_ | EMPTY_ ARRAY | EMPTY_ OBJECT | DEFAULT literal)? ON EMPTY_
     ;
 
 json_value_return_clause
@@ -6936,7 +6941,7 @@ json_value_return_type
     | CLOB
     | DATE
     | NUMBER ('(' INTEGER (',' INTEGER)? ')')?
-    | TIMESTAMP (WITH TIMEZONE)?
+    | TIMESTAMP ('(' UNSIGNED_INTEGER ')')? (WITH LOCAL? TIME ZONE | WITH TIMEZONE)?
     | SDO_GEOMETRY
     | expression (USING CASESENSITIVE MAPPING)?
     ;
@@ -6999,7 +7004,7 @@ other_function
     | TRANSLATE '(' expression (USING (CHAR_CS | NCHAR_CS))? (',' expression)* ')'
     | TREAT '(' expression AS REF? type_spec ')' ('.' general_element_part)*
     | TRIM '(' ((LEADING | TRAILING | BOTH)? quoted_string? FROM)? concatenation ')'
-    | VALIDATE_CONVERSION '(' concatenation AS type_spec (',' quoted_string (',' quoted_string)?)? ')'
+    | VALIDATE_CONVERSION '(' concatenation AS type_spec (',' concatenation (',' concatenation)?)? ')'
     | XMLAGG '(' expression order_by_clause? ')' ('.' general_element_part)*
     | (XMLCOLATTVAL | XMLFOREST) '(' xml_multiuse_expression_element (
         ',' xml_multiuse_expression_element
@@ -7252,8 +7257,7 @@ column_alias
     ;
 
 table_alias
-    : identifier
-    | quoted_string
+    : AS? (identifier | quoted_string)
     ;
 
 where_clause
@@ -7810,6 +7814,8 @@ regular_id
     | DURATION
     | E_LETTER
     | ENABLED
+    | DISABLE
+    | DISABLED
     | ERROR_INDEX
     | ERROR_CODE
     | ERR
