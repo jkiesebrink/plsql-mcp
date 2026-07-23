@@ -73,6 +73,9 @@ class TableAccess:
     writes: bool = False
     operations: list[str] = field(default_factory=list)
     columns_written: list[str] = field(default_factory=list)
+    # one entry per distinct (operation, line) touch site — additive, so callers
+    # relying on ``operations`` (a flat string list) are unaffected.
+    sites: list[dict] = field(default_factory=list)
 
 
 @dataclass
@@ -323,7 +326,7 @@ class _IndexBuilder(PlSqlParserListener):
         self._record_call(_text(routine_names[0]), _arg_count(fa))
 
     # --- table read/write access ---------------------------------------
-    def _touch_table(self, table, op, write, cols=None):
+    def _touch_table(self, table, op, write, cols=None, line=None):
         if not self._routine_stack or not table:
             return
         top = self._routine_stack[-1]
@@ -335,6 +338,8 @@ class _IndexBuilder(PlSqlParserListener):
                 top.tables.append(table)
         if op not in ta.operations:
             ta.operations.append(op)
+        if line is not None:
+            ta.sites.append({"op": op, "line": line})
         if write:
             ta.writes = True
         else:
@@ -441,7 +446,7 @@ class _IndexBuilder(PlSqlParserListener):
                 continue  # derived table (subquery) — no catalog to attribute to
             table = self._tv_name(tvs[0])
             rq.tables.append(table)
-            self._touch_table(table, "select", write=False)
+            self._touch_table(table, "select", write=False, line=aux.start.line)
             alias = aux.table_alias()
             if alias is not None:
                 rq.aliases[_unquote(_text(alias)).lower()] = table
@@ -478,10 +483,10 @@ class _IndexBuilder(PlSqlParserListener):
                 pcl = cbu.paren_column_list()
                 if pcl is not None:
                     cols.extend(self._col(c) for c in pcl.column_list().column_name())
-        self._touch_table(self._gtr_table(ctx.general_table_ref()), "update", True, cols)
+        self._touch_table(self._gtr_table(ctx.general_table_ref()), "update", True, cols, line=ctx.start.line)
 
     def enterDelete_statement(self, ctx: PlSqlParser.Delete_statementContext):
-        self._touch_table(self._gtr_table(ctx.general_table_ref()), "delete", True)
+        self._touch_table(self._gtr_table(ctx.general_table_ref()), "delete", True, line=ctx.start.line)
 
     def enterInsert_statement(self, ctx: PlSqlParser.Insert_statementContext):
         sti = ctx.single_table_insert()
@@ -494,7 +499,7 @@ class _IndexBuilder(PlSqlParserListener):
         pcl = iic.paren_column_list()
         if pcl is not None:
             cols = [self._col(c) for c in pcl.column_list().column_name()]
-        self._touch_table(self._gtr_table(iic.general_table_ref()), "insert", True, cols)
+        self._touch_table(self._gtr_table(iic.general_table_ref()), "insert", True, cols, line=ctx.start.line)
 
     def enterMerge_statement(self, ctx: PlSqlParser.Merge_statementContext):
         stvs = ctx.selected_tableview()
@@ -506,9 +511,9 @@ class _IndexBuilder(PlSqlParserListener):
             cols = [self._col(me.column_name()) for me in muc.merge_element()
                     if me.column_name() is not None]
         target = self._tv_name(stvs[0].tableview_name()) if stvs[0].tableview_name() else ""
-        self._touch_table(target, "merge", True, cols)
+        self._touch_table(target, "merge", True, cols, line=ctx.start.line)
         if len(stvs) > 1 and stvs[1].tableview_name() is not None:
-            self._touch_table(self._tv_name(stvs[1].tableview_name()), "select", False)
+            self._touch_table(self._tv_name(stvs[1].tableview_name()), "select", False, line=ctx.start.line)
 
 
 def build_index(result: ParseResult) -> Unit:

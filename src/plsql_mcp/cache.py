@@ -45,7 +45,8 @@ from .analysis.project import (
 from .parse import parse_text
 from .preprocess import strip_sqlplus
 
-CACHE_VERSION = 8  # bump when extract/preprocess output format or semantics change
+CACHE_VERSION = 9  # bump when extract/preprocess output format or semantics change
+# v9: TableAccess gained `sites` (list of {op, line} touch sites per table)
 
 
 # --- Unit (de)serialization ------------------------------------------------

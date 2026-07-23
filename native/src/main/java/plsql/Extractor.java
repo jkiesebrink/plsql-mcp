@@ -29,12 +29,16 @@ public class Extractor extends PlSqlParserBaseListener {
         String table; boolean reads, writes;
         LinkedHashSet<String> operations = new LinkedHashSet<>();
         LinkedHashSet<String> columnsWritten = new LinkedHashSet<>();
+        // one entry per distinct (operation, line) touch site — additive, so consumers
+        // relying on `operations` (a flat string list) are unaffected.
+        List<String> sites = new ArrayList<>();
         TableAccess(String t) { table = t; }
         String toJson() {
             return "{\"table\":" + Json.str(table) + ",\"reads\":" + Json.bool(reads)
                 + ",\"writes\":" + Json.bool(writes)
                 + ",\"operations\":" + Json.arrStr(new ArrayList<>(operations))
-                + ",\"columns_written\":" + Json.arrStr(new ArrayList<>(columnsWritten)) + "}";
+                + ",\"columns_written\":" + Json.arrStr(new ArrayList<>(columnsWritten))
+                + ",\"sites\":" + Json.arrRaw(sites) + "}";
         }
     }
     static final class ColRef {
@@ -241,6 +245,9 @@ public class Extractor extends PlSqlParserBaseListener {
 
     // ---- table read/write ----
     private void touch(String table, String op, boolean write, List<String> cols) {
+        touch(table, op, write, cols, -1);
+    }
+    private void touch(String table, String op, boolean write, List<String> cols, int line) {
         if (stack.isEmpty() || table == null || table.isEmpty()) return;
         Routine top = stack.peek();
         TableAccess ta = null;
@@ -251,6 +258,7 @@ public class Extractor extends PlSqlParserBaseListener {
             if (!top.tables.contains(table)) top.tables.add(table);
         }
         ta.operations.add(op);
+        if (line >= 0) ta.sites.add("{\"op\":" + Json.str(op) + ",\"line\":" + line + "}");
         if (write) ta.writes = true; else ta.reads = true;
         if (cols != null) for (String c : cols) if (c != null && !c.isEmpty()) ta.columnsWritten.add(c);
     }
@@ -273,7 +281,7 @@ public class Extractor extends PlSqlParserBaseListener {
             if (tvs.isEmpty()) continue;
             String table = tvName(tvs.get(0));
             rq.tables.add(table);
-            touch(table, "select", false, null);
+            touch(table, "select", false, null, aux.getStart().getLine());
             Table_aliasContext alias = aux.table_alias();
             if (alias != null) rq.aliases.put(unquote(text(alias)).toLowerCase(), table);
             rq.aliases.putIfAbsent(table.toLowerCase(), table);
@@ -306,10 +314,10 @@ public class Extractor extends PlSqlParserBaseListener {
             if (cbu.paren_column_list() != null)
                 for (Column_nameContext c : cbu.paren_column_list().column_list().column_name()) cols.add(col(c));
         }
-        touch(gtrTable(ctx.general_table_ref()), "update", true, cols);
+        touch(gtrTable(ctx.general_table_ref()), "update", true, cols, ctx.getStart().getLine());
     }
     @Override public void enterDelete_statement(Delete_statementContext ctx) {
-        touch(gtrTable(ctx.general_table_ref()), "delete", true, null);
+        touch(gtrTable(ctx.general_table_ref()), "delete", true, null, ctx.getStart().getLine());
     }
     @Override public void enterInsert_statement(Insert_statementContext ctx) {
         Single_table_insertContext sti = ctx.single_table_insert();
@@ -319,7 +327,7 @@ public class Extractor extends PlSqlParserBaseListener {
         List<String> cols = new ArrayList<>();
         if (iic.paren_column_list() != null)
             for (Column_nameContext c : iic.paren_column_list().column_list().column_name()) cols.add(col(c));
-        touch(gtrTable(iic.general_table_ref()), "insert", true, cols);
+        touch(gtrTable(iic.general_table_ref()), "insert", true, cols, ctx.getStart().getLine());
     }
     @Override public void enterMerge_statement(Merge_statementContext ctx) {
         List<Selected_tableviewContext> stvs = ctx.selected_tableview();
@@ -329,9 +337,9 @@ public class Extractor extends PlSqlParserBaseListener {
         if (muc != null) for (Merge_elementContext me : muc.merge_element())
             if (me.column_name() != null) cols.add(col(me.column_name()));
         String target = stvs.get(0).tableview_name() != null ? tvName(stvs.get(0).tableview_name()) : "";
-        touch(target, "merge", true, cols);
+        touch(target, "merge", true, cols, ctx.getStart().getLine());
         if (stvs.size() > 1 && stvs.get(1).tableview_name() != null)
-            touch(tvName(stvs.get(1).tableview_name()), "select", false, null);
+            touch(tvName(stvs.get(1).tableview_name()), "select", false, null, ctx.getStart().getLine());
     }
 
     // ---- DDL catalog ----
