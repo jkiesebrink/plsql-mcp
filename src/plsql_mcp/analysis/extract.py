@@ -94,6 +94,7 @@ class Routine:
     table_access: list[TableAccess] = field(default_factory=list)  # read/write per table
     read_queries: list[ReadQuery] = field(default_factory=list)  # SELECT scopes (for read cols)
     metrics: dict[str, int | str] = field(default_factory=dict)  # parser-derived routine metrics
+    parse_tree: dict | None = None  # compact routine-level tree from ANTLR callbacks
 
     @property
     def qualified_name(self) -> str:
@@ -201,6 +202,7 @@ class _IndexBuilder(PlSqlParserListener):
         self._pkg: str | None = None
         self._routine_stack: list[Routine] = []
         self._metric_depths: list[dict[str, int]] = []
+        self._tree_node_stacks: list[list[dict]] = []
 
     def _metric_top(self) -> dict[str, int | str] | None:
         if not self._routine_stack:
@@ -231,6 +233,41 @@ class _IndexBuilder(PlSqlParserListener):
         depth = self._metric_depths[-1]
         if kind in depth:
             depth[kind] = max(0, depth[kind] - 1)
+
+    def _node(self, kind: str, label: str, ctx) -> dict:
+        start = getattr(ctx, "start", None)
+        stop = getattr(ctx, "stop", None)
+        return {
+            "type": kind,
+            "label": label,
+            "start_line": start.line if start else 0,
+            "end_line": stop.line if stop else (start.line if start else 0),
+            "children": [],
+        }
+
+    def _push_tree_node(self, kind: str, label: str, ctx) -> None:
+        if not self._tree_node_stacks:
+            return
+        stack = self._tree_node_stacks[-1]
+        node = self._node(kind, label, ctx)
+        stack[-1]["children"].append(node)
+        stack.append(node)
+
+    def _pop_tree_node(self) -> None:
+        if self._tree_node_stacks and len(self._tree_node_stacks[-1]) > 2:
+            self._tree_node_stacks[-1].pop()
+
+    def _add_tree_leaf(self, kind: str, label: str, ctx) -> None:
+        if not self._tree_node_stacks:
+            return
+        self._tree_node_stacks[-1][-1]["children"].append(self._node(kind, label, ctx))
+
+    def _finish_tree_node(self, ctx) -> None:
+        if not self._tree_node_stacks:
+            return
+        stop = getattr(ctx, "stop", None)
+        if stop is not None:
+            self._tree_node_stacks[-1][-1]["end_line"] = stop.line
 
     # --- packages -------------------------------------------------------
     def enterCreate_package_body(self, ctx: PlSqlParser.Create_package_bodyContext):
@@ -289,15 +326,22 @@ class _IndexBuilder(PlSqlParserListener):
                 "pragma_count": 0,
             },
         )
+        package_node = self._node("package", self._pkg or "(standalone)", ctx)
+        routine_node = self._node("routine", r.qualified_name, ctx)
+        package_node["children"].append(routine_node)
+        r.parse_tree = package_node
         self.unit.routines.append(r)
         self._routine_stack.append(r)
         self._metric_depths.append({"if": 0, "loop": 0, "case": 0})
+        self._tree_node_stacks.append([package_node, routine_node])
 
     def _end_routine(self):
         if self._routine_stack:
             self._routine_stack.pop()
         if self._metric_depths:
             self._metric_depths.pop()
+        if self._tree_node_stacks:
+            self._tree_node_stacks.pop()
 
     def enterProcedure_body(self, ctx: PlSqlParser.Procedure_bodyContext):
         self._begin_routine(_text(ctx.identifier()), "procedure", ctx)
@@ -349,41 +393,55 @@ class _IndexBuilder(PlSqlParserListener):
     # --- parser-derived routine metrics ---------------------------------
     def enterIf_statement(self, ctx: PlSqlParser.If_statementContext):
         elsif_count = len(ctx.elsif_part() or [])
+        label = "IF" if not elsif_count else f"IF (+{elsif_count} ELSIF)"
+        self._push_tree_node("if", label, ctx)
         self._inc_metric("if_count")
         self._inc_metric("elsif_count", elsif_count)
         self._enter_complexity_node("if", branches=1 + elsif_count)
 
     def exitIf_statement(self, ctx):
+        self._finish_tree_node(ctx)
         self._exit_complexity_node("if")
+        self._pop_tree_node()
 
     def enterLoop_statement(self, ctx: PlSqlParser.Loop_statementContext):
+        self._push_tree_node("loop", "CURSOR LOOP" if ctx.cursor_loop_param() is not None else "LOOP", ctx)
         self._inc_metric("loop_count")
         if ctx.cursor_loop_param() is not None:
             self._inc_metric("cursor_for_loop_count")
         self._enter_complexity_node("loop")
 
     def exitLoop_statement(self, ctx):
+        self._finish_tree_node(ctx)
         self._exit_complexity_node("loop")
+        self._pop_tree_node()
 
     def enterForall_statement(self, ctx: PlSqlParser.Forall_statementContext):
+        self._push_tree_node("loop", "FORALL", ctx)
         self._inc_metric("loop_count")
         self._enter_complexity_node("loop")
 
     def exitForall_statement(self, ctx):
+        self._finish_tree_node(ctx)
         self._exit_complexity_node("loop")
+        self._pop_tree_node()
 
     def enterCase_statement(self, ctx: PlSqlParser.Case_statementContext):
         when_count = len(self._collect(ctx, PlSqlParser.Case_when_part_statementContext))
+        self._push_tree_node("case", f"CASE ({when_count} WHEN)", ctx)
         self._inc_metric("case_count")
         self._inc_metric("case_when_count", when_count)
         self._enter_complexity_node("case", branches=max(1, when_count))
 
     def exitCase_statement(self, ctx):
+        self._finish_tree_node(ctx)
         self._exit_complexity_node("case")
+        self._pop_tree_node()
 
     def enterException_handler(self, ctx: PlSqlParser.Exception_handlerContext):
         self._inc_metric("exception_handler_count")
         names = [_text(e).lower() for e in (ctx.exception_name() or [])]
+        self._add_tree_leaf("exception", "EXCEPTION " + (", ".join(names) if names else "handler"), ctx)
         if any(name == "others" for name in names):
             self._inc_metric("when_others_count")
         self._enter_complexity_node("if")
@@ -559,6 +617,7 @@ class _IndexBuilder(PlSqlParserListener):
         columns it references can be attributed to those tables later."""
         if not self._routine_stack:
             return
+        self._add_tree_leaf("sql", "SELECT", ctx)
         fc = ctx.from_clause()
         if fc is None:
             return
@@ -601,6 +660,7 @@ class _IndexBuilder(PlSqlParserListener):
             self._routine_stack[-1].read_queries.append(rq)
 
     def enterUpdate_statement(self, ctx: PlSqlParser.Update_statementContext):
+        self._add_tree_leaf("sql", "UPDATE", ctx)
         cols = []
         usc = ctx.update_set_clause()
         if usc is not None:
@@ -613,9 +673,11 @@ class _IndexBuilder(PlSqlParserListener):
         self._touch_table(self._gtr_table(ctx.general_table_ref()), "update", True, cols, line=ctx.start.line)
 
     def enterDelete_statement(self, ctx: PlSqlParser.Delete_statementContext):
+        self._add_tree_leaf("sql", "DELETE", ctx)
         self._touch_table(self._gtr_table(ctx.general_table_ref()), "delete", True, line=ctx.start.line)
 
     def enterInsert_statement(self, ctx: PlSqlParser.Insert_statementContext):
+        self._add_tree_leaf("sql", "INSERT", ctx)
         sti = ctx.single_table_insert()
         if sti is None:
             return  # multi-table insert: handled via its SELECT (reads) only
@@ -629,6 +691,7 @@ class _IndexBuilder(PlSqlParserListener):
         self._touch_table(self._gtr_table(iic.general_table_ref()), "insert", True, cols, line=ctx.start.line)
 
     def enterMerge_statement(self, ctx: PlSqlParser.Merge_statementContext):
+        self._add_tree_leaf("sql", "MERGE", ctx)
         stvs = ctx.selected_tableview()
         if not stvs:
             return

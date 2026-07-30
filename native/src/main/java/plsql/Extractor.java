@@ -67,6 +67,25 @@ public class Extractor extends PlSqlParserBaseListener {
                 + ",\"refs\":" + Json.arrRaw(r) + "}";
         }
     }
+    static final class TreeNode {
+        String type, label;
+        int startLine, endLine;
+        List<TreeNode> children = new ArrayList<>();
+        TreeNode(String t, String l, ParserRuleContext ctx) {
+            type = t; label = l;
+            startLine = ctx != null && ctx.start != null ? ctx.start.getLine() : 0;
+            endLine = ctx != null && ctx.stop != null ? ctx.stop.getLine() : startLine;
+        }
+        String toJson() {
+            List<String> cs = new ArrayList<>();
+            for (TreeNode c : children) cs.add(c.toJson());
+            return "{\"type\":" + Json.str(type)
+                + ",\"label\":" + Json.str(label)
+                + ",\"start_line\":" + startLine
+                + ",\"end_line\":" + endLine
+                + ",\"children\":" + Json.arrRaw(cs) + "}";
+        }
+    }
     static final class Routine {
         String name, kind, container, returnType;
         List<Param> params = new ArrayList<>();
@@ -77,6 +96,7 @@ public class Extractor extends PlSqlParserBaseListener {
         List<TableAccess> tableAccess = new ArrayList<>();
         List<ReadQuery> readQueries = new ArrayList<>();
         LinkedHashMap<String, Object> metrics = new LinkedHashMap<>();
+        TreeNode parseTree;
         String toJson() {
             List<String> ps = new ArrayList<>(); for (Param p : params) ps.add(p.toJson());
             List<String> cs = new ArrayList<>(); for (Call c : callSites) cs.add(c.toJson());
@@ -101,7 +121,8 @@ public class Extractor extends PlSqlParserBaseListener {
                 + ",\"call_sites\":" + Json.arrRaw(cs)
                 + ",\"table_access\":" + Json.arrRaw(ta)
                 + ",\"read_queries\":" + Json.arrRaw(rq)
-                + ",\"metrics\":" + m + "}";
+                + ",\"metrics\":" + m
+                + ",\"parse_tree\":" + (parseTree == null ? "null" : parseTree.toJson()) + "}";
         }
     }
 
@@ -111,6 +132,7 @@ public class Extractor extends PlSqlParserBaseListener {
     private String pkg = null;
     private final Deque<Routine> stack = new ArrayDeque<>();
     private final Deque<int[]> metricDepths = new ArrayDeque<>(); // if, loop, case
+    private final Deque<Deque<TreeNode>> treeStacks = new ArrayDeque<>();
 
     private Routine metricRoutine() { return stack.isEmpty() ? null : stack.peek(); }
     private int metricInt(Routine r, String key, int fallback) {
@@ -138,6 +160,27 @@ public class Extractor extends PlSqlParserBaseListener {
         if (metricDepths.isEmpty()) return;
         int[] d = metricDepths.peek();
         d[kind] = Math.max(0, d[kind] - 1);
+    }
+    private void pushTreeNode(String type, String label, ParserRuleContext ctx) {
+        if (treeStacks.isEmpty()) return;
+        Deque<TreeNode> nodes = treeStacks.peek();
+        TreeNode n = new TreeNode(type, label, ctx);
+        nodes.peek().children.add(n);
+        nodes.push(n);
+    }
+    private void popTreeNode() {
+        if (!treeStacks.isEmpty() && treeStacks.peek().size() > 2) treeStacks.peek().pop();
+    }
+    private void addTreeLeaf(String type, String label, ParserRuleContext ctx) {
+        if (treeStacks.isEmpty()) return;
+        treeStacks.peek().peek().children.add(new TreeNode(type, label, ctx));
+    }
+    private void finishTreeNode(ParserRuleContext ctx) {
+        if (treeStacks.isEmpty() || ctx == null || ctx.stop == null) return;
+        treeStacks.peek().peek().endLine = ctx.stop.getLine();
+    }
+    private static String qualified(Routine r) {
+        return r.container == null || r.container.isEmpty() ? r.name : r.container + "." + r.name;
     }
 
     // ---- name helpers ----
@@ -204,9 +247,16 @@ public class Extractor extends PlSqlParserBaseListener {
         r.metrics.put("cyclomatic_complexity", 1);
         r.metrics.put("cognitive_complexity", 0);
         for (String k : Arrays.asList("if_count","elsif_count","loop_count","cursor_for_loop_count","case_count","case_when_count","max_if_nesting","max_loop_nesting","exception_handler_count","when_others_count","cursor_count","explicit_cursor_count","ref_cursor_count","execute_immediate_count","dynamic_sql_count","commit_count","rollback_count","savepoint_count","pragma_count")) r.metrics.put(k, 0);
+        TreeNode packageNode = new TreeNode("package", pkg == null ? "(standalone)" : pkg, ctx);
+        TreeNode routineNode = new TreeNode("routine", qualified(r), ctx);
+        packageNode.children.add(routineNode);
+        r.parseTree = packageNode;
         routines.add(r); stack.push(r); metricDepths.push(new int[]{0,0,0});
+        Deque<TreeNode> nodes = new ArrayDeque<>();
+        nodes.push(packageNode); nodes.push(routineNode);
+        treeStacks.push(nodes);
     }
-    private void end() { if (!stack.isEmpty()) stack.pop(); if (!metricDepths.isEmpty()) metricDepths.pop(); }
+    private void end() { if (!stack.isEmpty()) stack.pop(); if (!metricDepths.isEmpty()) metricDepths.pop(); if (!treeStacks.isEmpty()) treeStacks.pop(); }
 
     private void addParams(Routine r, List<ParameterContext> ps) {
         for (ParameterContext p : ps) {
@@ -259,26 +309,32 @@ public class Extractor extends PlSqlParserBaseListener {
     // ---- parser-derived routine metrics ----
     @Override public void enterIf_statement(If_statementContext ctx) {
         int elsif = ctx.elsif_part() == null ? 0 : ctx.elsif_part().size();
+        pushTreeNode("if", elsif == 0 ? "IF" : "IF (+" + elsif + " ELSIF)", ctx);
         incMetric("if_count"); incMetric("elsif_count", elsif);
         enterComplexityNode(0, 1 + elsif);
     }
-    @Override public void exitIf_statement(If_statementContext ctx) { exitComplexityNode(0); }
+    @Override public void exitIf_statement(If_statementContext ctx) { finishTreeNode(ctx); exitComplexityNode(0); popTreeNode(); }
     @Override public void enterLoop_statement(Loop_statementContext ctx) {
+        pushTreeNode("loop", ctx.cursor_loop_param() != null ? "CURSOR LOOP" : "LOOP", ctx);
         incMetric("loop_count");
         if (ctx.cursor_loop_param() != null) incMetric("cursor_for_loop_count");
         enterComplexityNode(1, 1);
     }
-    @Override public void exitLoop_statement(Loop_statementContext ctx) { exitComplexityNode(1); }
-    @Override public void enterForall_statement(Forall_statementContext ctx) { incMetric("loop_count"); enterComplexityNode(1, 1); }
-    @Override public void exitForall_statement(Forall_statementContext ctx) { exitComplexityNode(1); }
+    @Override public void exitLoop_statement(Loop_statementContext ctx) { finishTreeNode(ctx); exitComplexityNode(1); popTreeNode(); }
+    @Override public void enterForall_statement(Forall_statementContext ctx) { pushTreeNode("loop", "FORALL", ctx); incMetric("loop_count"); enterComplexityNode(1, 1); }
+    @Override public void exitForall_statement(Forall_statementContext ctx) { finishTreeNode(ctx); exitComplexityNode(1); popTreeNode(); }
     @Override public void enterCase_statement(Case_statementContext ctx) {
         int whens = collect(ctx, Case_when_part_statementContext.class).size();
+        pushTreeNode("case", "CASE (" + whens + " WHEN)", ctx);
         incMetric("case_count"); incMetric("case_when_count", whens);
         enterComplexityNode(2, Math.max(1, whens));
     }
-    @Override public void exitCase_statement(Case_statementContext ctx) { exitComplexityNode(2); }
+    @Override public void exitCase_statement(Case_statementContext ctx) { finishTreeNode(ctx); exitComplexityNode(2); popTreeNode(); }
     @Override public void enterException_handler(Exception_handlerContext ctx) {
         incMetric("exception_handler_count");
+        List<String> names = new ArrayList<>();
+        for (Exception_nameContext ex : ctx.exception_name()) names.add(text(ex).toLowerCase());
+        addTreeLeaf("exception", "EXCEPTION " + (names.isEmpty() ? "handler" : String.join(", ", names)), ctx);
         for (Exception_nameContext ex : ctx.exception_name()) if (text(ex).equalsIgnoreCase("others")) { incMetric("when_others_count"); break; }
         enterComplexityNode(0, 1); exitComplexityNode(0);
     }
@@ -352,6 +408,7 @@ public class Extractor extends PlSqlParserBaseListener {
 
     @Override public void enterQuery_block(Query_blockContext ctx) {
         if (stack.isEmpty()) return;
+        addTreeLeaf("sql", "SELECT", ctx);
         From_clauseContext fc = ctx.from_clause();
         if (fc == null) return;
         ReadQuery rq = new ReadQuery();
@@ -386,6 +443,7 @@ public class Extractor extends PlSqlParserBaseListener {
     }
 
     @Override public void enterUpdate_statement(Update_statementContext ctx) {
+        addTreeLeaf("sql", "UPDATE", ctx);
         List<String> cols = new ArrayList<>();
         Update_set_clauseContext usc = ctx.update_set_clause();
         if (usc != null) for (Column_based_update_set_clauseContext cbu : usc.column_based_update_set_clause()) {
@@ -396,9 +454,11 @@ public class Extractor extends PlSqlParserBaseListener {
         touch(gtrTable(ctx.general_table_ref()), "update", true, cols, ctx.getStart().getLine());
     }
     @Override public void enterDelete_statement(Delete_statementContext ctx) {
+        addTreeLeaf("sql", "DELETE", ctx);
         touch(gtrTable(ctx.general_table_ref()), "delete", true, null, ctx.getStart().getLine());
     }
     @Override public void enterInsert_statement(Insert_statementContext ctx) {
+        addTreeLeaf("sql", "INSERT", ctx);
         Single_table_insertContext sti = ctx.single_table_insert();
         if (sti == null) return;
         Insert_into_clauseContext iic = sti.insert_into_clause();
@@ -409,6 +469,7 @@ public class Extractor extends PlSqlParserBaseListener {
         touch(gtrTable(iic.general_table_ref()), "insert", true, cols, ctx.getStart().getLine());
     }
     @Override public void enterMerge_statement(Merge_statementContext ctx) {
+        addTreeLeaf("sql", "MERGE", ctx);
         List<Selected_tableviewContext> stvs = ctx.selected_tableview();
         if (stvs == null || stvs.isEmpty()) return;
         List<String> cols = new ArrayList<>();
