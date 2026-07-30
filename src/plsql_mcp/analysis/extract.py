@@ -93,6 +93,7 @@ class Routine:
     call_sites: list[Call] = field(default_factory=list)  # every call, with arity
     table_access: list[TableAccess] = field(default_factory=list)  # read/write per table
     read_queries: list[ReadQuery] = field(default_factory=list)  # SELECT scopes (for read cols)
+    metrics: dict[str, int | str] = field(default_factory=dict)  # parser-derived routine metrics
 
     @property
     def qualified_name(self) -> str:
@@ -199,6 +200,37 @@ class _IndexBuilder(PlSqlParserListener):
         self.unit = Unit()
         self._pkg: str | None = None
         self._routine_stack: list[Routine] = []
+        self._metric_depths: list[dict[str, int]] = []
+
+    def _metric_top(self) -> dict[str, int | str] | None:
+        if not self._routine_stack:
+            return None
+        return self._routine_stack[-1].metrics
+
+    def _inc_metric(self, key: str, amount: int = 1) -> None:
+        metrics = self._metric_top()
+        if metrics is not None:
+            metrics[key] = int(metrics.get(key, 0)) + amount
+
+    def _enter_complexity_node(self, kind: str, branches: int = 1) -> None:
+        metrics = self._metric_top()
+        if metrics is None or not self._metric_depths:
+            return
+        depth = self._metric_depths[-1]
+        nesting = depth["if"] + depth["loop"] + depth["case"]
+        metrics["cyclomatic_complexity"] = int(metrics.get("cyclomatic_complexity", 1)) + branches
+        metrics["cognitive_complexity"] = int(metrics.get("cognitive_complexity", 0)) + branches + nesting
+        if kind in depth:
+            depth[kind] += 1
+            max_key = f"max_{kind}_nesting"
+            metrics[max_key] = max(int(metrics.get(max_key, 0)), depth[kind])
+
+    def _exit_complexity_node(self, kind: str) -> None:
+        if not self._metric_depths:
+            return
+        depth = self._metric_depths[-1]
+        if kind in depth:
+            depth[kind] = max(0, depth[kind] - 1)
 
     # --- packages -------------------------------------------------------
     def enterCreate_package_body(self, ctx: PlSqlParser.Create_package_bodyContext):
@@ -232,13 +264,40 @@ class _IndexBuilder(PlSqlParserListener):
             start_line=ctx.start.line,
             end_line=ctx.stop.line if ctx.stop else ctx.start.line,
             is_declaration=is_declaration,
+            metrics={
+                "metrics_source": "antlr_parse_tree_v1",
+                "cyclomatic_complexity": 1,
+                "cognitive_complexity": 0,
+                "if_count": 0,
+                "elsif_count": 0,
+                "loop_count": 0,
+                "cursor_for_loop_count": 0,
+                "case_count": 0,
+                "case_when_count": 0,
+                "max_if_nesting": 0,
+                "max_loop_nesting": 0,
+                "exception_handler_count": 0,
+                "when_others_count": 0,
+                "cursor_count": 0,
+                "explicit_cursor_count": 0,
+                "ref_cursor_count": 0,
+                "execute_immediate_count": 0,
+                "dynamic_sql_count": 0,
+                "commit_count": 0,
+                "rollback_count": 0,
+                "savepoint_count": 0,
+                "pragma_count": 0,
+            },
         )
         self.unit.routines.append(r)
         self._routine_stack.append(r)
+        self._metric_depths.append({"if": 0, "loop": 0, "case": 0})
 
     def _end_routine(self):
         if self._routine_stack:
             self._routine_stack.pop()
+        if self._metric_depths:
+            self._metric_depths.pop()
 
     def enterProcedure_body(self, ctx: PlSqlParser.Procedure_bodyContext):
         self._begin_routine(_text(ctx.identifier()), "procedure", ctx)
@@ -285,6 +344,74 @@ class _IndexBuilder(PlSqlParserListener):
 
     def exitFunction_spec(self, ctx):
         self._end_routine()
+
+
+    # --- parser-derived routine metrics ---------------------------------
+    def enterIf_statement(self, ctx: PlSqlParser.If_statementContext):
+        elsif_count = len(ctx.elsif_part() or [])
+        self._inc_metric("if_count")
+        self._inc_metric("elsif_count", elsif_count)
+        self._enter_complexity_node("if", branches=1 + elsif_count)
+
+    def exitIf_statement(self, ctx):
+        self._exit_complexity_node("if")
+
+    def enterLoop_statement(self, ctx: PlSqlParser.Loop_statementContext):
+        self._inc_metric("loop_count")
+        if ctx.cursor_loop_param() is not None:
+            self._inc_metric("cursor_for_loop_count")
+        self._enter_complexity_node("loop")
+
+    def exitLoop_statement(self, ctx):
+        self._exit_complexity_node("loop")
+
+    def enterForall_statement(self, ctx: PlSqlParser.Forall_statementContext):
+        self._inc_metric("loop_count")
+        self._enter_complexity_node("loop")
+
+    def exitForall_statement(self, ctx):
+        self._exit_complexity_node("loop")
+
+    def enterCase_statement(self, ctx: PlSqlParser.Case_statementContext):
+        when_count = len(self._collect(ctx, PlSqlParser.Case_when_part_statementContext))
+        self._inc_metric("case_count")
+        self._inc_metric("case_when_count", when_count)
+        self._enter_complexity_node("case", branches=max(1, when_count))
+
+    def exitCase_statement(self, ctx):
+        self._exit_complexity_node("case")
+
+    def enterException_handler(self, ctx: PlSqlParser.Exception_handlerContext):
+        self._inc_metric("exception_handler_count")
+        names = [_text(e).lower() for e in (ctx.exception_name() or [])]
+        if any(name == "others" for name in names):
+            self._inc_metric("when_others_count")
+        self._enter_complexity_node("if")
+        self._exit_complexity_node("if")
+
+    def enterCursor_declaration(self, ctx: PlSqlParser.Cursor_declarationContext):
+        self._inc_metric("cursor_count")
+        self._inc_metric("explicit_cursor_count")
+
+    def enterRef_cursor_type_def(self, ctx: PlSqlParser.Ref_cursor_type_defContext):
+        self._inc_metric("cursor_count")
+        self._inc_metric("ref_cursor_count")
+
+    def enterExecute_immediate(self, ctx: PlSqlParser.Execute_immediateContext):
+        self._inc_metric("execute_immediate_count")
+        self._inc_metric("dynamic_sql_count")
+
+    def enterCommit_statement(self, ctx: PlSqlParser.Commit_statementContext):
+        self._inc_metric("commit_count")
+
+    def enterRollback_statement(self, ctx: PlSqlParser.Rollback_statementContext):
+        self._inc_metric("rollback_count")
+
+    def enterSavepoint_statement(self, ctx: PlSqlParser.Savepoint_statementContext):
+        self._inc_metric("savepoint_count")
+
+    def enterPragma_declaration(self, ctx):
+        self._inc_metric("pragma_count")
 
     # --- references (heuristic) ----------------------------------------
     def _record_call(self, callee: str, arg_count: int) -> None:

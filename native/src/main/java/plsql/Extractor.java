@@ -76,11 +76,21 @@ public class Extractor extends PlSqlParserBaseListener {
         List<Call> callSites = new ArrayList<>();
         List<TableAccess> tableAccess = new ArrayList<>();
         List<ReadQuery> readQueries = new ArrayList<>();
+        LinkedHashMap<String, Object> metrics = new LinkedHashMap<>();
         String toJson() {
             List<String> ps = new ArrayList<>(); for (Param p : params) ps.add(p.toJson());
             List<String> cs = new ArrayList<>(); for (Call c : callSites) cs.add(c.toJson());
             List<String> ta = new ArrayList<>(); for (TableAccess t : tableAccess) ta.add(t.toJson());
             List<String> rq = new ArrayList<>(); for (ReadQuery q : readQueries) rq.add(q.toJson());
+            StringBuilder m = new StringBuilder("{");
+            boolean mf = true;
+            for (Map.Entry<String, Object> e : metrics.entrySet()) {
+                if (!mf) m.append(','); mf = false;
+                m.append(Json.str(e.getKey())).append(':');
+                Object v = e.getValue();
+                if (v instanceof Number) m.append(v.toString()); else m.append(Json.str(String.valueOf(v)));
+            }
+            m.append('}');
             return "{\"name\":" + Json.str(name) + ",\"kind\":" + Json.str(kind)
                 + ",\"container\":" + (container == null ? "null" : Json.str(container))
                 + ",\"params\":" + Json.arrRaw(ps)
@@ -90,7 +100,8 @@ public class Extractor extends PlSqlParserBaseListener {
                 + ",\"is_declaration\":" + Json.bool(isDeclaration)
                 + ",\"call_sites\":" + Json.arrRaw(cs)
                 + ",\"table_access\":" + Json.arrRaw(ta)
-                + ",\"read_queries\":" + Json.arrRaw(rq) + "}";
+                + ",\"read_queries\":" + Json.arrRaw(rq)
+                + ",\"metrics\":" + m + "}";
         }
     }
 
@@ -99,6 +110,35 @@ public class Extractor extends PlSqlParserBaseListener {
     final LinkedHashMap<String, List<String>> tableColumns = new LinkedHashMap<>();
     private String pkg = null;
     private final Deque<Routine> stack = new ArrayDeque<>();
+    private final Deque<int[]> metricDepths = new ArrayDeque<>(); // if, loop, case
+
+    private Routine metricRoutine() { return stack.isEmpty() ? null : stack.peek(); }
+    private int metricInt(Routine r, String key, int fallback) {
+        Object v = r.metrics.get(key);
+        return v instanceof Number ? ((Number) v).intValue() : fallback;
+    }
+    private void incMetric(String key) { incMetric(key, 1); }
+    private void incMetric(String key, int amount) {
+        Routine r = metricRoutine();
+        if (r == null) return;
+        r.metrics.put(key, metricInt(r, key, 0) + amount);
+    }
+    private void enterComplexityNode(int kind, int branches) {
+        Routine r = metricRoutine();
+        if (r == null || metricDepths.isEmpty()) return;
+        int[] d = metricDepths.peek();
+        int nesting = d[0] + d[1] + d[2];
+        r.metrics.put("cyclomatic_complexity", metricInt(r, "cyclomatic_complexity", 1) + branches);
+        r.metrics.put("cognitive_complexity", metricInt(r, "cognitive_complexity", 0) + branches + nesting);
+        d[kind]++;
+        String maxKey = kind == 0 ? "max_if_nesting" : kind == 1 ? "max_loop_nesting" : "max_case_nesting";
+        r.metrics.put(maxKey, Math.max(metricInt(r, maxKey, 0), d[kind]));
+    }
+    private void exitComplexityNode(int kind) {
+        if (metricDepths.isEmpty()) return;
+        int[] d = metricDepths.peek();
+        d[kind] = Math.max(0, d[kind] - 1);
+    }
 
     // ---- name helpers ----
     static String text(ParseTree c) { return c == null ? "" : c.getText(); }
@@ -160,9 +200,13 @@ public class Extractor extends PlSqlParserBaseListener {
         r.isDeclaration = decl;
         r.startLine = ctx.start.getLine();
         r.endLine = ctx.stop != null ? ctx.stop.getLine() : ctx.start.getLine();
-        routines.add(r); stack.push(r);
+        r.metrics.put("metrics_source", "antlr_parse_tree_v1");
+        r.metrics.put("cyclomatic_complexity", 1);
+        r.metrics.put("cognitive_complexity", 0);
+        for (String k : Arrays.asList("if_count","elsif_count","loop_count","cursor_for_loop_count","case_count","case_when_count","max_if_nesting","max_loop_nesting","exception_handler_count","when_others_count","cursor_count","explicit_cursor_count","ref_cursor_count","execute_immediate_count","dynamic_sql_count","commit_count","rollback_count","savepoint_count","pragma_count")) r.metrics.put(k, 0);
+        routines.add(r); stack.push(r); metricDepths.push(new int[]{0,0,0});
     }
-    private void end() { if (!stack.isEmpty()) stack.pop(); }
+    private void end() { if (!stack.isEmpty()) stack.pop(); if (!metricDepths.isEmpty()) metricDepths.pop(); }
 
     private void addParams(Routine r, List<ParameterContext> ps) {
         for (ParameterContext p : ps) {
@@ -210,6 +254,41 @@ public class Extractor extends PlSqlParserBaseListener {
         addParams(stack.peek(), ctx.parameter());
     }
     @Override public void exitFunction_spec(Function_specContext ctx) { end(); }
+
+
+    // ---- parser-derived routine metrics ----
+    @Override public void enterIf_statement(If_statementContext ctx) {
+        int elsif = ctx.elsif_part() == null ? 0 : ctx.elsif_part().size();
+        incMetric("if_count"); incMetric("elsif_count", elsif);
+        enterComplexityNode(0, 1 + elsif);
+    }
+    @Override public void exitIf_statement(If_statementContext ctx) { exitComplexityNode(0); }
+    @Override public void enterLoop_statement(Loop_statementContext ctx) {
+        incMetric("loop_count");
+        if (ctx.cursor_loop_param() != null) incMetric("cursor_for_loop_count");
+        enterComplexityNode(1, 1);
+    }
+    @Override public void exitLoop_statement(Loop_statementContext ctx) { exitComplexityNode(1); }
+    @Override public void enterForall_statement(Forall_statementContext ctx) { incMetric("loop_count"); enterComplexityNode(1, 1); }
+    @Override public void exitForall_statement(Forall_statementContext ctx) { exitComplexityNode(1); }
+    @Override public void enterCase_statement(Case_statementContext ctx) {
+        int whens = collect(ctx, Case_when_part_statementContext.class).size();
+        incMetric("case_count"); incMetric("case_when_count", whens);
+        enterComplexityNode(2, Math.max(1, whens));
+    }
+    @Override public void exitCase_statement(Case_statementContext ctx) { exitComplexityNode(2); }
+    @Override public void enterException_handler(Exception_handlerContext ctx) {
+        incMetric("exception_handler_count");
+        for (Exception_nameContext ex : ctx.exception_name()) if (text(ex).equalsIgnoreCase("others")) { incMetric("when_others_count"); break; }
+        enterComplexityNode(0, 1); exitComplexityNode(0);
+    }
+    @Override public void enterCursor_declaration(Cursor_declarationContext ctx) { incMetric("cursor_count"); incMetric("explicit_cursor_count"); }
+    @Override public void enterRef_cursor_type_def(Ref_cursor_type_defContext ctx) { incMetric("cursor_count"); incMetric("ref_cursor_count"); }
+    @Override public void enterExecute_immediate(Execute_immediateContext ctx) { incMetric("execute_immediate_count"); incMetric("dynamic_sql_count"); }
+    @Override public void enterCommit_statement(Commit_statementContext ctx) { incMetric("commit_count"); }
+    @Override public void enterRollback_statement(Rollback_statementContext ctx) { incMetric("rollback_count"); }
+    @Override public void enterSavepoint_statement(Savepoint_statementContext ctx) { incMetric("savepoint_count"); }
+    @Override public void enterPragma_declaration(Pragma_declarationContext ctx) { incMetric("pragma_count"); }
 
     // ---- calls ----
     private void recordCall(String callee, int argCount) {
