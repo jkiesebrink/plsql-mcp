@@ -1,6 +1,6 @@
 import os
 
-from plsql_mcp.analysis.extract import index_file
+from plsql_mcp.analysis.extract import index_file, index_text
 
 SAMPLES = os.path.join(os.path.dirname(__file__), "..", "samples")
 
@@ -40,3 +40,26 @@ def test_call_graph_edges():
 def test_table_references():
     r = _unit().routine("give_raise")
     assert "employees" in {t.lower() for t in r.tables}
+
+
+def test_sql_ranges_distinguish_cursor_and_immediate_loop_query():
+    unit = index_text(
+        """CREATE OR REPLACE PACKAGE BODY ax_demo AS
+  PROCEDURE pr_run IS
+    l_count NUMBER;
+  BEGIN
+    FOR r_cont IN (SELECT cont_ct_id FROM contracts_ct) LOOP
+      SELECT COUNT(*)
+      INTO l_count
+      FROM storage_units_sc;
+    END LOOP;
+  END pr_run;
+END ax_demo;
+/
+"""
+    )
+
+    routine = unit.routine("pr_run")
+
+    assert routine is not None
+    assert routine.sql_ranges == [(5, 5), (6, 8)]

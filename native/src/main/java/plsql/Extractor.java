@@ -95,6 +95,7 @@ public class Extractor extends PlSqlParserBaseListener {
         List<Call> callSites = new ArrayList<>();
         List<TableAccess> tableAccess = new ArrayList<>();
         List<ReadQuery> readQueries = new ArrayList<>();
+        List<int[]> sqlRanges = new ArrayList<>();
         LinkedHashMap<String, Object> metrics = new LinkedHashMap<>();
         TreeNode parseTree;
         String toJson() {
@@ -102,6 +103,8 @@ public class Extractor extends PlSqlParserBaseListener {
             List<String> cs = new ArrayList<>(); for (Call c : callSites) cs.add(c.toJson());
             List<String> ta = new ArrayList<>(); for (TableAccess t : tableAccess) ta.add(t.toJson());
             List<String> rq = new ArrayList<>(); for (ReadQuery q : readQueries) rq.add(q.toJson());
+            List<String> sr = new ArrayList<>();
+            for (int[] range : sqlRanges) sr.add("[" + range[0] + "," + range[1] + "]");
             StringBuilder m = new StringBuilder("{");
             boolean mf = true;
             for (Map.Entry<String, Object> e : metrics.entrySet()) {
@@ -121,6 +124,7 @@ public class Extractor extends PlSqlParserBaseListener {
                 + ",\"call_sites\":" + Json.arrRaw(cs)
                 + ",\"table_access\":" + Json.arrRaw(ta)
                 + ",\"read_queries\":" + Json.arrRaw(rq)
+                + ",\"sql_ranges\":" + Json.arrRaw(sr)
                 + ",\"metrics\":" + m
                 + ",\"parse_tree\":" + (parseTree == null ? "null" : parseTree.toJson()) + "}";
         }
@@ -173,7 +177,12 @@ public class Extractor extends PlSqlParserBaseListener {
     }
     private void addTreeLeaf(String type, String label, ParserRuleContext ctx) {
         if (treeStacks.isEmpty()) return;
-        treeStacks.peek().peek().children.add(new TreeNode(type, label, ctx));
+        TreeNode node = new TreeNode(type, label, ctx);
+        treeStacks.peek().peek().children.add(node);
+        if ("sql".equals(type) && !stack.isEmpty() && node.startLine > 0) {
+            stack.peek().sqlRanges.add(
+                new int[]{node.startLine, Math.max(node.endLine, node.startLine)});
+        }
     }
     private void finishTreeNode(ParserRuleContext ctx) {
         if (treeStacks.isEmpty() || ctx == null || ctx.stop == null) return;

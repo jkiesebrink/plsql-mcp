@@ -45,7 +45,8 @@ from .analysis.project import (
 from .parse import parse_text
 from .preprocess import strip_sqlplus
 
-CACHE_VERSION = 11  # bump when extract/preprocess output format or semantics change
+CACHE_VERSION = 12  # bump when extract/preprocess output format or semantics change
+# v12: Routine gained parser-backed `sql_ranges` statement identities
 # v11: Routine gained compact parser-derived `parse_tree` structure
 # v10: Routine gained parser-derived `metrics` from ANTLR parse-tree callbacks
 # v9: TableAccess gained `sites` (list of {op, line} touch sites per table)

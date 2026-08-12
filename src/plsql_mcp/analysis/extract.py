@@ -93,6 +93,7 @@ class Routine:
     call_sites: list[Call] = field(default_factory=list)  # every call, with arity
     table_access: list[TableAccess] = field(default_factory=list)  # read/write per table
     read_queries: list[ReadQuery] = field(default_factory=list)  # SELECT scopes (for read cols)
+    sql_ranges: list[tuple[int, int]] = field(default_factory=list)  # parser-backed SQL ranges
     metrics: dict[str, int | str] = field(default_factory=dict)  # parser-derived routine metrics
     parse_tree: dict | None = None  # compact routine-level tree from ANTLR callbacks
 
@@ -260,7 +261,11 @@ class _IndexBuilder(PlSqlParserListener):
     def _add_tree_leaf(self, kind: str, label: str, ctx) -> None:
         if not self._tree_node_stacks:
             return
-        self._tree_node_stacks[-1][-1]["children"].append(self._node(kind, label, ctx))
+        node = self._node(kind, label, ctx)
+        self._tree_node_stacks[-1][-1]["children"].append(node)
+        if kind == "sql" and node["start_line"]:
+            end_line = max(node["end_line"], node["start_line"])
+            self._routine_stack[-1].sql_ranges.append((node["start_line"], end_line))
 
     def _finish_tree_node(self, ctx) -> None:
         if not self._tree_node_stacks:
